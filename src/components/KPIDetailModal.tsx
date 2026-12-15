@@ -852,7 +852,7 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
 
   const buildInitialSaldoRows = useCallback((mode: 'mes' | 'semana' | 'dia', period: { start: string; end: string }) => {
     const { start, end } = period;
-    const rows: Array<{ id: string; unidade: string; banco: string; bancoOutro: string; valor: string; data: string }> = [];
+    const rows: Array<{ id: string; unidade: string; banco: string; bancoOutro: string; valor: string; data: string; observacao: string }> = [];
     const startDate = new Date(start + 'T00:00:00');
     const endDate = new Date(end + 'T00:00:00');
     const newId = () => `saldo-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
-import { Notification, NotificationType } from '../hooks/useNotifications';
+import { salvarNotificacoes } from '../lib/notificationStorage';
+import { Notification } from '../hooks/useNotifications';
 
 interface NotificationContextType {
   notifications: Notification[];
@@ -39,11 +40,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
   // Salvar notificações no localStorage sempre que mudarem
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(notifications));
-    } catch (error) {
-      console.error('Erro ao salvar notificações no localStorage:', error);
-    }
+    salvarNotificacoes(STORAGE_KEY, notifications);
   }, [notifications]);
 
   const addNotification = useCallback((notification: Omit<Notification, 'id' | 'timestamp' | 'read'>) => {

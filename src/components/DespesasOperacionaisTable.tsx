@@ -537,11 +537,6 @@ export const DespesasOperacionaisTableInner: React.FC<DespesasOperacionaisTableP
     const prevStart = (previousPeriod.start || '').substring(0, 10);
     const prevEnd = (previousPeriod.end || '').substring(0, 10);
     const today = new Date();
-    const currentStartDate = curStart ? parseISO(curStart) : null;
-    const isCurrentMonthOpen =
-      currentStartDate != null &&
-      currentStartDate.getFullYear() === today.getFullYear() &&
-      currentStartDate.getMonth() === today.getMonth();
     const prevEndDay = prevEnd ? Number(prevEnd.substring(8, 10)) : 0;
     const cappedPrevDay = prevEndDay > 0 ? Math.min(today.getDate(), prevEndDay) : today.getDate();
     const prevComparableEnd = prevStart ? `${prevStart.substring(0, 8)}${String(cappedPrevDay).padStart(2, '0')}` : '';
@@ -569,7 +564,7 @@ export const DespesasOperacionaisTableInner: React.FC<DespesasOperacionaisTableP
       if (segments.length === 0) return false;
       const prefix = account.chartOfAccountsPrefix;
       const name = (account.name || account.id) ?? '';
-      if (prefix) return matchApSegmentsToCoaRule(segments, account);
+      if (prefix) return matchApSegmentsToCoaRule(segments, account, undefined, ap, String(account.id ?? name));
       return segments.some(seg => seg === name || seg.toLowerCase() === name.toLowerCase());
     };
     const isCapDespesasOperacionais = (ap: any) =>

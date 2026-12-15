@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { salvarNotificacoes } from '../lib/notificationStorage';
 
 export type NotificationType = 'error' | 'success' | 'info' | 'warning';
 
@@ -64,11 +65,7 @@ export const useNotifications = () => {
 
   // Salvar notificações no localStorage sempre que mudarem
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(notifications));
-    } catch (error) {
-      console.error('Erro ao salvar notificações no localStorage:', error);
-    }
+    salvarNotificacoes(STORAGE_KEY, notifications);
   }, [notifications]);
 
   const addNotification = useCallback((notification: Omit<Notification, 'id' | 'timestamp' | 'read'>) => {

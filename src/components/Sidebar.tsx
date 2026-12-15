@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Building2, Users, Calendar, Filter, BarChart3, TrendingUp, Activity, ChevronLeft, ChevronRight, Maximize, ChevronDown, Check, RefreshCw, X, Plus, Edit2 } from 'lucide-react';
+import { Building2, Users, Calendar, Filter, BarChart3, TrendingUp, ChevronLeft, ChevronRight, Maximize, ChevronDown, RefreshCw, X, Plus, Edit2 } from 'lucide-react';
 import { Filters } from '../types/financial';
 
 // Filtro de grupos ativo — filtra por group_name (empresas/lojas do grupo)
@@ -13,7 +13,6 @@ interface SidebarProps {
   onFiltersChange: (filters: Filters) => void;
   /** Chamado ao clicar em "Aplicar filtro" para o App sempre recarregar (mesmo ao aplicar de novo com a mesma seleção) */
   onFilterApply?: () => void;
-  onFileUpload: (file: File) => void;
   companies: { name: string; group: string; code: string }[];
   groups: string[];
   banks: string[];
@@ -32,7 +31,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   filters,
   onFiltersChange,
   onFilterApply,
-  onFileUpload,
   companies,
   groups,
   banks,
@@ -45,7 +43,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCadastrarEmpresa,
   onEditarEmpresa
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [groupDropdownOpen, setGroupDropdownOpen] = React.useState(false);
   const [companyDropdownOpen, setCompanyDropdownOpen] = React.useState(false);
   const [bankDropdownOpen, setBankDropdownOpen] = React.useState(false);
@@ -126,13 +123,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       window.removeEventListener('scroll', onReposition, true);
     };
   }, [empresasMenuOpen, updateEmpresasMenuPos]);
-
-  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      onFileUpload(file);
-    }
-  };
 
   const pages = [
     { id: 'cashflow', name: 'Fluxo de Caixa', icon: TrendingUp },

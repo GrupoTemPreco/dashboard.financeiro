@@ -173,7 +173,6 @@ export function computeInvestimentoValuesMap(
     list.filter(ap => matchApToAccount(ap, account)).reduce((sum, ap) => sum + Math.abs(parseFloat(ap.amount || 0)), 0);
 
   const map: Record<string, DreInvestimentoCellValues> = {};
-  const ZERO: DreInvestimentoCellValues = { prevRealizado: 0, curRealizado: 0, curPrevisto: 0 };
 
   for (const account of INVESTIMENTO_LEAVES) {
     map[account.id] = {
