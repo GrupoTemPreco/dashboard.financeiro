@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense, useSyncExternalStore } from 'react';
+import { iniciarPonteHub, lerEstadoHub, assinarEstadoHub, EXIGIR_HUB, type TemaHub } from './lib/hubBridge';
 import { Sidebar } from './components/Sidebar';
 import { KPICard } from './components/KPICard';
 import { DualMetricKPICard } from './components/DualMetricKPICard';
@@ -42,7 +43,7 @@ function useMountedOnceOpen(open: boolean) {
   return mounted || open;
 }
 
-function AppContent() {
+function AppContent({ temaHub }: { temaHub: TemaHub | null }) {
   // Sistema de notificações
   const { notifications, addNotification, removeNotificationsWhere } = useNotificationContext();
   const [activeToast, setActiveToast] = useState<string | null>(null);
@@ -71,7 +72,11 @@ function AppContent() {
   const [showLatestInitialBalance, setShowLatestInitialBalance] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
-  const [darkMode, setDarkMode] = useState(true);
+  const [darkMode, setDarkMode] = useState(temaHub ? temaHub === 'escuro' : true);
+  // Dentro do Hub o tema é o do Hub (o botão próprio some).
+  useEffect(() => {
+    if (temaHub) setDarkMode(temaHub === 'escuro');
+  }, [temaHub]);
   const [filters, setFiltersState] = useState<Filters>({
     companies: [],
     groups: [],
@@ -2145,6 +2150,7 @@ function AppContent() {
                       Última atualização: {lastContasPagarUpdateLabel}
                     </span>
                   ) : null}
+                  {!temaHub && (
                   <button
                     type="button"
                     onClick={() => setDarkMode(prev => !prev)}
@@ -2162,6 +2168,7 @@ function AppContent() {
                       <Moon className="h-[18px] w-[18px]" strokeWidth={1.75} />
                     )}
                   </button>
+                  )}
                 </div>
                 <button
                   onClick={togglePresentationMode}
@@ -2189,6 +2196,7 @@ function AppContent() {
                       Última atualização: {lastContasPagarUpdateLabel}
                     </span>
                   ) : null}
+                  {!temaHub && (
                   <button
                     type="button"
                     onClick={() => setDarkMode(prev => !prev)}
@@ -2206,6 +2214,7 @@ function AppContent() {
                       <Moon className="h-[18px] w-[18px]" strokeWidth={1.75} />
                     )}
                   </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -2719,10 +2728,58 @@ function AppContent() {
   );
 }
 
+function TelaDoHub({ titulo, texto, escuro, carregando }: { titulo: string; texto?: string; escuro: boolean; carregando?: boolean }) {
+  return (
+    <div className={`min-h-screen flex items-center justify-center p-8 ${escuro ? 'bg-slate-950 text-slate-100' : 'bg-gray-50 text-gray-900'}`}>
+      <div className="text-center max-w-sm">
+        {carregando && (
+          <div className={`mx-auto mb-4 h-8 w-8 rounded-full border-2 border-t-transparent animate-spin ${escuro ? 'border-slate-400' : 'border-gray-400'}`} />
+        )}
+        <p className="text-lg font-semibold">{titulo}</p>
+        {texto && <p className={`mt-2 text-sm ${escuro ? 'text-slate-400' : 'text-gray-600'}`}>{texto}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Quanto tempo esperar a sessão do Hub antes de pedir para abrir pelo Hub. */
+const ESPERA_HUB_MS = 8000;
+
 function App() {
+  useEffect(() => {
+    iniciarPonteHub();
+  }, []);
+  const hub = useSyncExternalStore(assinarEstadoHub, lerEstadoHub);
+
+  const [esperaEsgotada, setEsperaEsgotada] = useState(false);
+  useEffect(() => {
+    if (hub.situacao !== 'aguardando') return;
+    const t = window.setTimeout(() => setEsperaEsgotada(true), ESPERA_HUB_MS);
+    return () => window.clearTimeout(t);
+  }, [hub.situacao]);
+
+  const tema = hub.situacao === 'fora-do-hub' ? null : hub.tema;
+  useEffect(() => {
+    if (tema) document.documentElement.dataset.tema = tema;
+  }, [tema]);
+  const escuro = tema !== 'claro';
+
+  if (hub.situacao === 'fora-do-hub' && EXIGIR_HUB) {
+    return <TelaDoHub escuro titulo="Acesse pelo Hub" texto="O Dashboard Financeiro abre dentro do Hub da Tem Preço." />;
+  }
+  if (hub.situacao === 'aguardando') {
+    return esperaEsgotada
+      ? <TelaDoHub escuro={escuro} titulo="Abra o financeiro pelo Hub" texto="A sessão do Hub não chegou. Recarregue a página do Hub." />
+      : <TelaDoHub escuro={escuro} carregando titulo="Aguardando o Hub…" />;
+  }
+  if (hub.situacao === 'sem-sessao') {
+    // Logout no Hub: AppContent sai da tela e os dados carregados somem junto.
+    return <TelaDoHub escuro={escuro} titulo="Sessão encerrada" texto="Entre de novo no Hub para ver o financeiro." />;
+  }
+
   return (
     <NotificationProvider>
-      <AppContent />
+      <AppContent temaHub={tema} />
     </NotificationProvider>
   );
 }

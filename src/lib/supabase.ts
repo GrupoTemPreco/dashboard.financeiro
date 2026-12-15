@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { tokenDoHub } from './hubBridge';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -18,4 +19,9 @@ if (!supabaseUrl.startsWith('https://')) {
   throw new Error('Invalid Supabase URL format. Must start with https://');
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+// Dentro do Hub, cada requisição vai com o token mais recente da sessão do Hub (role authenticated).
+// Sem token (fora do Hub, ou antes de chegar), o supabase-js usa a anon key, como antes.
+// Com a opção accessToken, supabase.auth.* fica desligado: o login é só do Hub.
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  accessToken: async () => tokenDoHub()
+});
