@@ -42,12 +42,15 @@ const splitAmountAcrossDays = (total: number, days: number): number[] => {
 const formatEditReceitaValor = (n: number) =>
   n.toFixed(2).replace('.', ',');
 
+/** Tipos de modal de detalhes ainda usados na tela de Fluxo de Caixa. */
+export type DetailModalType = 'generic' | 'total_inflows' | 'total_outflows' | 'initial_balance';
+
 interface KPIDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
   data: any[];
-  type: 'accounts_payable' | 'revenues' | 'transactions' | 'generic' | 'mixed' | 'total_inflows' | 'total_outflows' | 'initial_balance';
+  type: DetailModalType;
   loadPaginatedData?: (page: number, pageSize: number, filters: {
     status?: string | string[];
     businessUnit?: string | string[];
@@ -368,7 +371,7 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
       });
     }
 
-    if (type === 'mixed' || type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
+    if (type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
       if (originFilter.length > 0 && !originFilter.includes('all')) base = base.filter(item => originFilter.includes(item.source));
       if (searchTerm.trim() !== '') {
         const searchLower = searchTerm.toLowerCase();
@@ -404,28 +407,13 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
     if (type === 'total_inflows') {
       return [
         { value: 'all', label: 'Todas as origens' },
-        { value: 'revenues', label: 'Receitas' },
-        { value: 'receita_crediario', label: 'Receita Crediário' },
-        { value: 'transactions', label: 'Lançamentos Financeiros' }
+        { value: 'revenues', label: 'Receitas' }
       ];
     }
     if (type === 'total_outflows') {
       return [
         { value: 'all', label: 'Todas as origens' },
-        { value: 'accounts_payable', label: 'Contas a Pagar' },
-        { value: 'transactions', label: 'Lançamentos Financeiros' }
-      ];
-    }
-    if (type === 'mixed') {
-      return [
-        { value: 'all', label: 'Todas as origens' },
-        { value: 'revenues', label: 'Receitas' },
-        { value: 'receita_crediario', label: 'Receita Crediário' },
-        { value: 'transactions', label: 'Lançamentos Financeiros' },
-        { value: 'accounts_payable', label: 'Contas a Pagar' },
-        { value: 'forecasted_entries', label: 'Lançamentos Orçados' },
-        { value: 'initial_balance', label: 'Saldo Inicial' },
-        { value: 'cmv_dre', label: 'CMV DRE' }
+        { value: 'accounts_payable', label: 'Contas a Pagar' }
       ];
     }
     if (type === 'initial_balance') {
@@ -1053,39 +1041,7 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
   if (!isOpen) return null;
 
   const renderTableHeaders = () => {
-    if (type === 'accounts_payable') {
-      return (
-        <>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Status</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">UN</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Conta</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Credor</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Data Pagamento</th>
-          <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase tracking-wider">Valor</th>
-        </>
-      );
-    } else if (type === 'revenues') {
-      return (
-        <>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Status</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">UN</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Conta</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Cliente</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Data Pagamento</th>
-          <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase tracking-wider">Valor</th>
-        </>
-      );
-    } else if (type === 'transactions') {
-      return (
-        <>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Status</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">UN</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Descrição</th>
-          <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Data</th>
-          <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase tracking-wider">Valor</th>
-        </>
-      );
-    } else if (type === 'mixed' || type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
+    if (type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
       return (
         <>
           <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Origem</th>
@@ -1103,63 +1059,7 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
   };
 
   const renderTableRow = (item: any, index: number) => {
-    if (type === 'accounts_payable') {
-      return (
-        <tr key={index} className="hover:bg-gray-50">
-          <td className="px-4 py-3 text-sm">
-            <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-              item.status?.toLowerCase() === 'realizado'
-                ? 'bg-green-100 text-green-800'
-                : 'bg-yellow-100 text-yellow-800'
-            }`}>
-              {item.status}
-            </span>
-          </td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.business_unit}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.chart_of_accounts}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.creditor}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{formatDate(item.payment_date)}</td>
-          <td className="px-4 py-3 text-sm text-gray-900 font-semibold text-right">{formatCurrency(item.amount)}</td>
-        </tr>
-      );
-    } else if (type === 'revenues') {
-      return (
-        <tr key={index} className="hover:bg-gray-50">
-          <td className="px-4 py-3 text-sm">
-            <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-              item.status?.toLowerCase() === 'realizado'
-                ? 'bg-green-100 text-green-800'
-                : 'bg-yellow-100 text-yellow-800'
-            }`}>
-              {item.status}
-            </span>
-          </td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.business_unit}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.chart_of_accounts}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.customer}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{formatDate(item.payment_date)}</td>
-          <td className="px-4 py-3 text-sm text-gray-900 font-semibold text-right">{formatCurrency(item.amount)}</td>
-        </tr>
-      );
-    } else if (type === 'transactions') {
-      return (
-        <tr key={index} className="hover:bg-gray-50">
-          <td className="px-4 py-3 text-sm">
-            <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-              item.status?.toLowerCase() === 'realizado'
-                ? 'bg-green-100 text-green-800'
-                : 'bg-yellow-100 text-yellow-800'
-            }`}>
-              {item.status}
-            </span>
-          </td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.business_unit}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{item.descricao ?? item.description ?? '-'}</td>
-          <td className="px-4 py-3 text-sm text-gray-700">{formatDate(item.transaction_date)}</td>
-          <td className="px-4 py-3 text-sm text-gray-900 font-semibold text-right">{formatCurrency(Math.abs(item.amount))}</td>
-        </tr>
-      );
-    } else if (type === 'mixed' || type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
+    if (type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance') {
       const getSourceLabel = (source: string) => {
         if (source === 'accounts_payable') return 'Contas a Pagar';
         if (source === 'forecasted_entries') return 'Lançamentos Orçados';
@@ -1581,7 +1481,7 @@ export const KPIDetailModal: React.FC<KPIDetailModalProps> = ({
                     filteredData.map((item, index) => renderTableRow(item, index))
                   ) : (
                     <tr>
-                      <td colSpan={type === 'mixed' || type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance' ? 8 : 6} className="px-4 py-8 text-center text-gray-500">
+                      <td colSpan={type === 'total_inflows' || type === 'total_outflows' || type === 'initial_balance' ? 8 : 6} className="px-4 py-8 text-center text-gray-500">
                         Nenhum registro encontrado
                       </td>
                     </tr>

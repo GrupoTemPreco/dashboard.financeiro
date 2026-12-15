@@ -88,7 +88,7 @@ export const CashFlowChart: React.FC<CashFlowChartProps> = ({
       <DataSourceNote
         darkMode={darkMode}
         tables={
-          sourceTables ?? ['saldos_iniciais', 'receitas', 'contas_a_pagar', 'previstos', 'transacoes_financeiras']
+          sourceTables ?? ['saldos_iniciais', 'receitas_manuais', 'contas_a_pagar']
         }
         suffix={sourceSuffix}
         className="mb-3"

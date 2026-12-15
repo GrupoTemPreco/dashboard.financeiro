@@ -1,0 +1,13 @@
+{
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'self' https://hub-tempreco.vercel.app https://hub-temprego-git-ponte-financeiro-grupotemprecos-projects.vercel.app http://localhost:3000"
+        }
+      ]
+    }
+  ]
+}

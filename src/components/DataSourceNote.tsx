@@ -10,14 +10,8 @@ type DataSourceNoteProps = {
 const TABLE_IMPORTER_LABELS: Record<string, string> = {
   empresas: 'Cadastro de Empresas',
   contas_a_pagar: 'Contas a Pagar',
-  receitas: 'Receitas',
-  transacoes_financeiras: 'Lançamentos Financeiros',
-  previstos: 'Lançamentos Previstos',
-  receitas_dre: 'Receita DRE',
-  cmv_dre: 'CMV DRE',
+  receitas_manuais: 'Receitas',
   saldos_iniciais: 'Saldos Bancários',
-  faturamento_dre: 'Faturamento DRE',
-  orcamento_dre: 'Orçamento DRE',
   vendas_por_usuario: 'Entrega de Resultado'
 };
 
