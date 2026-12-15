@@ -1,18 +1,12 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { KPICard } from './components/KPICard';
 import { DualMetricKPICard } from './components/DualMetricKPICard';
-import { KPIDetailModal } from './components/KPIDetailModal';
+import type { DetailModalType } from './components/KPIDetailModal';
 import { CalendarView, loadCalendarMonthData, computeCalendarDays, type CalendarDayValues } from './features/calendar';
 import { CashFlowChart } from './components/CashFlowChart';
 import { CashFlowAlerts } from './components/CashFlowAlerts';
 import { MonthlyComparison } from './components/MonthlyComparison';
-import { CashFlowTable } from './components/CashFlowTable';
-import { AnalyticalInsights } from './components/AnalyticalInsights';
-import { ExpenseBreakdown } from './components/ExpenseBreakdown';
-import { DREPage } from './components/DREPage';
-import { CompanyFormModal } from './components/CompanyFormModal';
-import { CompanyEditModal } from './components/CompanyEditModal';
 import { DespesasOperacionaisTable, formatLastUpdate, computeDespesasOperacionaisValuesMap } from './components/DespesasOperacionaisTable';
 import { ErrorModal } from './components/ErrorModal';
 import { ChartSkeleton } from './components/ChartSkeleton';
@@ -20,17 +14,12 @@ import { PageLoader } from './components/PageLoader';
 import { NotificationCenter } from './components/NotificationCenter';
 import { ToastNotification } from './components/ToastNotification';
 import { NotificationProvider, useNotificationContext } from './contexts/NotificationContext';
-import { FinancialRecord, Filters } from './types/financial';
-import { filterData, calculateKPIs } from './utils/dataProcessor';
+import { Filters } from './types/financial';
+import { calculateKPIs } from './utils/dataProcessor';
 import { DollarSign, TrendingUp, Pill, ArrowDown, ArrowUp, Calculator, Scale, List, Moon, Sun, Eye, EyeOff, X } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { startOfMonth, endOfMonth, format, parseISO, subMonths, subDays, differenceInCalendarDays, addDays, getDate, setDate, lastDayOfMonth } from 'date-fns';
 import { CapCoaMatchCollector, formatCapCoaLaunchMessage } from './lib/coaCapMatchCollector';
-import { computeDeducoesValuesMap } from './lib/dreDeducoesValues';
-import { computeLucrosDistribuidosValuesMap } from './lib/dreLucrosDistribuidosValues';
-import { computeInvestimentoValuesMap } from './lib/dreInvestimentoValues';
-import { computeFinanciamentoValuesMap } from './lib/dreFinanciamentoValues';
-import { computeOutrasReceitasDespesasValuesMap } from './lib/dreOutrasReceitasDespesasValues';
 import { CAP_COA_MATCH_DISMISSED_STORAGE_KEY } from './lib/importAdminCode';
 import { applyContasAPagarImportFilter, loadImportFilter } from './lib/importFilter';
 import { fetchAllPages } from './lib/fetchAllPages';
@@ -39,16 +28,27 @@ import { fetchAllPages } from './lib/fetchAllPages';
 const CONTAS_PAGAR_METADATA_MIN_INTERVAL_MS = 60 * 60 * 1000;
 
 
+// Modais pesados só são baixados quando abrem pela primeira vez.
+const KPIDetailModal = lazy(() => import('./components/KPIDetailModal').then(m => ({ default: m.KPIDetailModal })));
+const CompanyFormModal = lazy(() => import('./components/CompanyFormModal').then(m => ({ default: m.CompanyFormModal })));
+const CompanyEditModal = lazy(() => import('./components/CompanyEditModal').then(m => ({ default: m.CompanyEditModal })));
+
+/** Fica true a partir da primeira vez que `open` vira true (o modal continua montado depois disso). */
+function useMountedOnceOpen(open: boolean) {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) setMounted(true);
+  }, [open]);
+  return mounted || open;
+}
+
 function AppContent() {
   // Sistema de notificações
   const { notifications, addNotification, removeNotificationsWhere } = useNotificationContext();
   const [activeToast, setActiveToast] = useState<string | null>(null);
 
-  const [records] = useState<FinancialRecord[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [accountsPayable, setAccountsPayable] = useState<any[]>([]);
-  const [, setRevenues] = useState<any[]>([]);
-  const [, setReceitaCrediario] = useState<any[]>([]);
   const [receitasManuais, setReceitasManuais] = useState<any[]>([]);
   const [vendasPorUsuarioRows, setVendasPorUsuarioRows] = useState<any[]>([]);
   const [directRevenueSalesTotals, setDirectRevenueSalesTotals] = useState<{
@@ -67,13 +67,8 @@ function AppContent() {
     currentStart: string;
     currentEnd: string;
   } | null>(null);
-  const [financialTransactions, setFinancialTransactions] = useState<any[]>([]);
-  const [forecastedEntries] = useState<any[]>([]); // tabela previstos não existe mais
-  const [revenuesDRE, setRevenuesDRE] = useState<any[]>([]);
-  const [cmvDRE, setCmvDRE] = useState<any[]>([]);
   const [initialBalances, setInitialBalances] = useState<any[]>([]);
   const [showLatestInitialBalance, setShowLatestInitialBalance] = useState(false);
-  const [currentPage, setCurrentPage] = useState('cashflow');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
@@ -95,11 +90,6 @@ function AppContent() {
     const col = new CapCoaMatchCollector();
     if (!accountsPayable.length) return [];
     computeDespesasOperacionaisValuesMap(accountsPayable, filters, companies, col);
-    computeDeducoesValuesMap(accountsPayable, filters, companies, col);
-    computeLucrosDistribuidosValuesMap(accountsPayable, filters, companies, col);
-    computeInvestimentoValuesMap(accountsPayable, filters, companies, col);
-    computeFinanciamentoValuesMap(accountsPayable, filters, companies, col);
-    computeOutrasReceitasDespesasValuesMap(accountsPayable, filters, companies, col);
     return col.getIssues();
   }, [
     accountsPayable,
@@ -153,16 +143,6 @@ function AppContent() {
   const [calendarReloadTick, setCalendarReloadTick] = useState(0);
   const [cashFlowChartModalOpen, setCashFlowChartModalOpen] = useState(false);
   const [cashFlowAlertsModalOpen, setCashFlowAlertsModalOpen] = useState(false);
-  const [loading] = useState<{
-    isLoading: boolean;
-    currentFile?: string;
-    currentIndex?: number;
-    totalFiles?: number;
-    allCompleted?: boolean;
-    progress?: string;
-  }>({
-    isLoading: false
-  });
   const [dataLoading, setDataLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   /** Incrementado ao clicar em "Aplicar filtro" no Sidebar — garante que o load rode sempre (incl. ao aplicar de novo com a mesma seleção) */
@@ -172,11 +152,13 @@ function AppContent() {
   const lastContasPagarMetadataFetchAtRef = useRef(0);
   const [companyFormModalOpen, setCompanyFormModalOpen] = useState(false);
   const [companyEditModalOpen, setCompanyEditModalOpen] = useState(false);
+  const companyFormMounted = useMountedOnceOpen(companyFormModalOpen);
+  const companyEditMounted = useMountedOnceOpen(companyEditModalOpen);
   const [modalState, setModalState] = useState<{
     isOpen: boolean;
     title: string;
     data: any[];
-    type: 'accounts_payable' | 'revenues' | 'transactions' | 'generic' | 'mixed' | 'total_inflows' | 'total_outflows' | 'initial_balance';
+    type: DetailModalType;
     loadPaginatedData?: (page: number, pageSize: number, filters: any) => Promise<{ data: any[]; totalCount: number; hasMore: boolean }>;
     initialStartDate?: string;
     initialEndDate?: string;
@@ -187,6 +169,7 @@ function AppContent() {
     data: [],
     type: 'generic'
   });
+  const detailModalMounted = useMountedOnceOpen(modalState.isOpen);
   const [errorModal, setErrorModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -198,7 +181,6 @@ function AppContent() {
   });
   const [importRole, setImportRole] = useState<'none' | 'user' | 'admin'>('none');
   const [, setIsPermanentlyUnlocked] = useState(false);
-  const [dreWarningClosed, setDreWarningClosed] = useState(false);
   const [entregaResultadoHidden, setEntregaResultadoHidden] = useState(true); // padrão: oculto (calendário, gráfico, alertas)
   /** Card Entrega de Resultado: qual métrica do card CMV/CMP está visível */
   const [cmvCmpCardMode, setCmvCmpCardMode] = useState<'cmv' | 'cmp'>('cmv');
@@ -215,18 +197,6 @@ function AppContent() {
       setImportRole('admin');
     }
   }, []);
-
-  // Aba "Importar dados" removida: evitar ficar preso nessa rota
-  useEffect(() => {
-    setCurrentPage(p => (p === 'import' ? 'cashflow' : p));
-  }, []);
-
-  // Resetar aviso do DRE quando acessar a página
-  useEffect(() => {
-    if (currentPage === 'dre') {
-      setDreWarningClosed(false);
-    }
-  }, [currentPage]);
 
   // Normaliza código para comparação (ex.: "02" e "2" são iguais)
   const normalizeCode = (code: any): string => {
@@ -337,7 +307,7 @@ function AppContent() {
   const loadInProgressRef = useRef(false);
   const pendingLoadAfterCompleteRef = useRef(false);
   useEffect(() => {
-    if (initialLoading || loading.isLoading) return;
+    if (initialLoading) return;
     // Sempre usar o filtro atual (ref) para evitar snapshot desatualizado em re-renders
     const f = filtersRef.current;
     const snapshot = {
@@ -684,8 +654,6 @@ function AppContent() {
       }
 
       // Receita: usar apenas receitas_manuais (paginação 500)
-      setRevenues([]);
-      setReceitaCrediario([]);
       let receitasManuaisData: any[] = [];
       try {
         let allRec: any[] = [];
@@ -847,9 +815,6 @@ function AppContent() {
         setDirectCmvSalesTotals(null);
       }
 
-      // transacoes_financeiras, previstos, receitas_dre e cmv_dre não existem mais no banco:
-      // os estados financialTransactions, forecastedEntries, revenuesDRE e cmvDRE ficam vazios,
-      // como já ficavam quando essas consultas davam 404.
 
     } catch (error) {
       console.error('Error loading data from Supabase:', error);
@@ -1079,12 +1044,7 @@ function AppContent() {
     console.log('🔄 Refreshing data...');
     setCompanies([]);
     setAccountsPayable([]);
-    setRevenues([]);
-    setReceitaCrediario([]);
     setReceitasManuais([]);
-    setFinancialTransactions([]);
-    setRevenuesDRE([]);
-    setCmvDRE([]);
     await loadDataFromSupabase();
   };
 
@@ -1105,33 +1065,6 @@ function AppContent() {
     }
   };
 
-  const filteredData = useMemo(() => filterData(records, filters), [records, filters]);
-
-  // Non-operational accounts to exclude from total expenses
-  const nonOperationalAccounts = [
-    'Receita Reembolsável - Makebella',
-    'Despesa Reembolsável - Makebella',
-    'Receita Reembolsável - Outros',
-    'Despesa Reembolsável - Outros',
-    'Receita Reembolsável - XBrothers',
-    'Despesa Reembolsável - XBrothers',
-    'Receita Reembolsável - ESCPP',
-    'Despesa Reembolsável - ESCPP',
-    'Empréstimos Recebidos',
-    'Pagamento de Empréstimo / Financiamento',
-    'Pagamento Via Cartão',
-    'Empréstimos Recebidos via Cartão',
-    'Investimentos Financeiros',
-    'Investimento - Societário / Comercial',
-    'Invest. Maq. / Equip. / Moveis',
-    'Cartão de Crédito',
-    'Reforma do Imóvel',
-    'Recebimento de Dividendos',
-    'Rendimento Financeiro',
-    'Distribuição de Lucros',
-    'Capital de Investimentos'
-  ];
-
   // Dados já vêm filtrados do banco por data e business_unit quando há filtros ativos
   // Não precisa refiltrar aqui - apenas retorna os dados como estão
   const getFilteredAccountsPayable = useMemo(() => {
@@ -1147,16 +1080,6 @@ function AppContent() {
     [lastContasPagarUpdatedAt]
   );
 
-  // Dados já vêm filtrados do banco por data e business_unit quando há filtros ativos
-  // Não precisa refiltrar aqui - apenas retorna os dados como estão
-  const getFilteredForecastedEntries = useMemo(() => {
-    // Os dados já vêm filtrados do banco em loadDataFromSupabase:
-    // - Por data (startDate/endDate)
-    // - Por business_unit (quando há filtros de empresas/grupos)
-    // Então apenas retornamos os dados como estão
-    return forecastedEntries;
-  }, [forecastedEntries]);
-
   // Receita: apenas receitas_manuais (tabelas receitas e receita_crediario inativas)
   // Mapear para o formato esperado pelos cards/detalhes (business_unit, payment_date, amount, status, chart_of_accounts)
   const getFilteredRevenues = useMemo(() => {
@@ -1171,67 +1094,6 @@ function AppContent() {
       created_at: r.created_at
     }));
   }, [receitasManuais]);
-
-  // Receita Direta (Entrega de Resultado): dados detalhados no período atual (para modal de detalhes)
-  const getFilteredDirectRevenueSales = useMemo(() => {
-    const periodStart = filters.startDate?.trim() || getDefaultPeriod().start;
-    const periodEnd = filters.endDate?.trim() || getDefaultPeriod().end;
-    const toDateStr = (d: any) => (d == null ? '' : String(d).split('T')[0]);
-    return (vendasPorUsuarioRows || [])
-      .filter(r => toDateStr(r.data) >= periodStart && toDateStr(r.data) <= periodEnd)
-      .map(r => ({
-        ...r,
-        // Normalizar campos úteis para visualização no modal
-        payment_date: r.data,
-        business_unit: r.business_unit,
-        amount: Number(r.amount) || 0
-      }));
-  }, [vendasPorUsuarioRows, filters.startDate, filters.endDate]);
-
-  // Receita crediário inativa: usar apenas receitas_manuais
-  const getFilteredReceitaCrediario = useMemo((): any[] => [], []);
-
-  // Dados já vêm filtrados do banco por data e business_unit quando há filtros ativos
-  // Não precisa refiltrar aqui - apenas retorna os dados como estão
-  const getFilteredTransactions = useMemo(() => {
-    // Os dados já vêm filtrados do banco em loadDataFromSupabase:
-    // - Por data (startDate/endDate)
-    // - Por business_unit (quando há filtros de empresas/grupos)
-    // Então apenas retornamos os dados como estão
-    return financialTransactions;
-  }, [financialTransactions]);
-
-  // Total de Despesas: mesma lógica do Total de Pagamentos (payment_date para realizado, due_date para previsto)
-  const getFilteredExpenses = useMemo(() => {
-    const periodStart = filters.startDate?.trim() || getDefaultPeriod().start;
-    const periodEnd = filters.endDate?.trim() || getDefaultPeriod().end;
-    const toYYYYMMDD = (val: string | Date | null | undefined): string | null => {
-      if (val == null) return null;
-      if (typeof val === 'string' && !val.trim()) return null;
-      if (val instanceof Date) return format(val, 'yyyy-MM-dd');
-      const s = String(val).trim();
-      return s.indexOf('T') !== -1 ? s.slice(0, 10) : s.length >= 10 ? s.slice(0, 10) : s;
-    };
-    const inPeriod = (dateStr: string | Date | null | undefined) => {
-      const d = toYYYYMMDD(dateStr);
-      return d ? d >= periodStart && d <= periodEnd : false;
-    };
-    const statusLower = (s: string) => String(s || '').toLowerCase().trim();
-    const isPrevisto = (ap: any) => ['previsto', 'pendente'].includes(statusLower(ap.status));
-    const isRealizado = (ap: any) => ['realizado', 'pago'].includes(statusLower(ap.status));
-
-    const fromAccountsPayable = getFilteredAccountsPayable
-      .filter(ap => (isRealizado(ap) && inPeriod(ap.payment_date)) || (isPrevisto(ap) && inPeriod(ap.due_date)))
-      .map(item => ({ ...item, source: 'accounts_payable' }));
-
-    const fromTransactions = getFilteredTransactions
-      .filter(t => (Number(t.amount) || 0) < 0 && !nonOperationalAccounts.some(acc =>
-        t.chart_of_accounts?.toLowerCase() === acc.toLowerCase()
-      ))
-      .map(item => ({ ...item, source: 'transactions' }));
-
-    return [...fromAccountsPayable, ...fromTransactions];
-  }, [getFilteredAccountsPayable, getFilteredTransactions, filters.startDate, filters.endDate, nonOperationalAccounts]);
 
   // Saldos iniciais filtrados por empresas/grupos e período (sem agrupar, para cálculos)
   const getFilteredInitialBalancesRaw = useMemo(() => {
@@ -1362,7 +1224,7 @@ function AppContent() {
     }));
   }, [getFilteredInitialBalancesRaw, initialBalances, companies, getFilteredCompanyCodesNormalized, filters.startDate, filters.endDate, showLatestInitialBalance]);
 
-  // Dados detalhados para Total de Recebimentos (receitas + receita_crediario + transações positivas)
+  // Dados detalhados para Total de Recebimentos (receitas_manuais)
   const getFilteredTotalInflows = useMemo(() => {
     const revenuesData = getFilteredRevenues.map(r => ({
       ...r,
@@ -1370,51 +1232,10 @@ function AppContent() {
       type: 'Receita'
     }));
 
-    const crediarioData = getFilteredReceitaCrediario.map(rc => ({
-      id: rc.id,
-      source: 'receita_crediario',
-      type: 'Receita Crediário',
-      business_unit: rc.business_unit,
-      payment_date: rc.data_receb,
-      amount: Number(rc.recebimento) || 0,
-      chart_of_accounts: rc.parcela ? `Parcela ${rc.parcela}` : 'Receita Crediário',
-      status: 'realizado',
-      import_id: rc.import_id
-    }));
+    return revenuesData;
+  }, [getFilteredRevenues]);
 
-    const transactionsData = getFilteredTransactions
-      .filter(t => (Number(t.amount) || 0) > 0)
-      .map(t => ({
-        ...t,
-        source: 'transactions',
-        type: 'Transação Financeira',
-        amount: Math.abs(Number(t.amount) || 0)
-      }));
-
-    return [...revenuesData, ...crediarioData, ...transactionsData];
-  }, [getFilteredRevenues, getFilteredReceitaCrediario, getFilteredTransactions]);
-
-  // Dados detalhados para Total de Pagamentos (contas_a_pagar + transações negativas) — usado no cálculo do card
-  const getFilteredTotalOutflows = useMemo(() => {
-    const apData = getFilteredAccountsPayable.map(ap => ({
-      ...ap,
-      source: 'accounts_payable',
-      type: 'Conta a Pagar'
-    }));
-
-    const transactionsData = getFilteredTransactions
-      .filter(t => (Number(t.amount) || 0) < 0)
-      .map(t => ({
-        ...t,
-        source: 'transactions',
-        type: 'Transação Financeira',
-        amount: Math.abs(Number(t.amount) || 0)
-      }));
-
-    return [...apData, ...transactionsData];
-  }, [getFilteredAccountsPayable, getFilteredTransactions]);
-
-  // Tabela de detalhes do Total de Pagamentos: SOMENTE contas_a_pagar (card continua somando ap + transações)
+  // Tabela de detalhes do Total de Pagamentos: contas_a_pagar
   const getFilteredTotalOutflowsTable = useMemo(() => {
     return getFilteredAccountsPayable.map(ap => ({
       ...ap,
@@ -1423,37 +1244,9 @@ function AppContent() {
     }));
   }, [getFilteredAccountsPayable]);
 
-  // Dados detalhados para Saldo Final (composição: inicial + recebimentos - pagamentos)
-  const getFilteredFinalBalance = useMemo(() => {
-    const initialBalancesData = getFilteredInitialBalances.map(bal => ({
-      ...bal,
-      source: 'initial_balance',
-      type: 'Saldo Inicial',
-      description: `Saldo inicial - ${bal.bank_name}`,
-      amount: parseFloat(bal.balance || 0),
-      date: bal.balance_date
-    }));
-
-    const inflowsData = getFilteredTotalInflows.map(item => ({
-      ...item,
-      type: item.type || 'Recebimento',
-      description: item.description || item.chart_of_accounts || 'Recebimento'
-    }));
-
-    const outflowsData = getFilteredTotalOutflows.map(item => ({
-      ...item,
-      type: item.type || 'Pagamento',
-      description: item.description || item.chart_of_accounts || 'Pagamento',
-      amount: -Math.abs(item.amount || 0) // Negativo para saídas
-    }));
-
-    return [...initialBalancesData, ...inflowsData, ...outflowsData];
-  }, [getFilteredInitialBalances, getFilteredTotalInflows, getFilteredTotalOutflows]);
-
-
   // Função para carregar dados paginados do banco para o modal
   const loadPaginatedDataForModal = async (
-    type: 'accounts_payable' | 'revenues' | 'transactions' | 'generic' | 'mixed' | 'total_inflows' | 'total_outflows' | 'initial_balance',
+    type: DetailModalType,
     page: number,
     pageSize: number,
     filters: {
@@ -1465,8 +1258,8 @@ function AppContent() {
     }
   ): Promise<{ data: any[]; totalCount: number; hasMore: boolean; totalSum?: number }> => {
     try {
-      if (type === 'generic') {
-        // Dados são fornecidos diretamente via `data` no modal (sem paginação no banco)
+      // Só os modais de Total de Recebimentos e Total de Pagamentos usam carga paginada.
+      if (type !== 'total_inflows' && type !== 'total_outflows') {
         return { data: [], totalCount: 0, hasMore: false };
       }
 
@@ -1497,109 +1290,9 @@ function AppContent() {
 
       const offset = page * pageSize;
 
-      if (type === 'accounts_payable') {
-        let query = applyContasAPagarImportFilter(
-          supabase
-            .from('contas_a_pagar')
-            .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id', { count: 'exact' }),
-          importFilter
-        );
-
-        // Aplicar filtros de business_unit (do filtro global ou do modal)
-        if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-          query = query.in('business_unit', filteredBusinessUnits);
-        } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-          query = query.in('business_unit', filters.businessUnit);
-        } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-          query = query.eq('business_unit', filters.businessUnit);
-        }
-
-        // Aplicar filtros de data
-        if (baseStartDate) {
-          query = query.gte('payment_date', baseStartDate);
-        }
-        if (baseEndDate) {
-          query = query.lte('payment_date', baseEndDate);
-        }
-
-        // Aplicar filtro de status
-        if (filters.status && filters.status !== 'all') {
-          const statusValue = filters.status === 'realizado' ? 'realizado' : 'previsto';
-          query = query.eq('status', statusValue);
-        }
-
-        // Busca de texto (se houver)
-        if (filters.searchTerm && filters.searchTerm.trim() !== '') {
-          const searchLower = `%${filters.searchTerm.toLowerCase()}%`;
-          // Buscar em múltiplas colunas usando OR
-          query = query.or(`chart_of_accounts.ilike.${searchLower},creditor.ilike.${searchLower},business_unit.ilike.${searchLower}`);
-        }
-
-        const { data, error, count } = await query
-          .order('payment_date', { ascending: false })
-          .order('id', { ascending: false })
-          .range(offset, offset + pageSize - 1);
-
-        if (error) throw error;
-
-        return {
-          data: data || [],
-          totalCount: count || 0,
-          hasMore: (count || 0) > offset + pageSize
-        };
-      } else if (type === 'revenues') {
-        let query = supabase
-          .from('receitas_manuais')
-          .select('id, status, business_unit, conta, descricao, data, valor', { count: 'exact' });
-
-        if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-          query = query.in('business_unit', filteredBusinessUnits);
-        } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-          query = query.in('business_unit', filters.businessUnit);
-        } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-          query = query.eq('business_unit', filters.businessUnit);
-        }
-
-        if (baseStartDate) query = query.gte('data', baseStartDate);
-        if (baseEndDate) query = query.lte('data', baseEndDate);
-        if (filters.status && filters.status !== 'all') {
-          const statusValue = filters.status === 'realizado' ? 'realizado' : 'previsto';
-          query = query.eq('status', statusValue);
-        }
-        if (filters.searchTerm && filters.searchTerm.trim() !== '') {
-          const searchLower = `%${filters.searchTerm.toLowerCase()}%`;
-          query = query.or(`conta.ilike.${searchLower},business_unit.ilike.${searchLower},descricao.ilike.${searchLower}`);
-        }
-
-        const { data, error, count } = await query
-          .order('data', { ascending: false })
-          .order('id', { ascending: false })
-          .range(offset, offset + pageSize - 1);
-
-        if (error) throw error;
-
-        const mapped = (data || []).map(r => ({
-          id: r.id,
-          business_unit: r.business_unit,
-          payment_date: r.data,
-          amount: Number(r.valor) || 0,
-          status: r.status || 'previsto',
-          chart_of_accounts: r.conta,
-          descricao: r.descricao
-        }));
-
-        return {
-          data: mapped,
-          totalCount: count || 0,
-          hasMore: (count || 0) > offset + pageSize
-        };
-      } else if (type === 'transactions') {
-        // transacoes_financeiras não existe mais
-        return { data: [], totalCount: 0, hasMore: false };
-      } else if (type === 'total_inflows') {
-        // Total de Recebimentos: receitas_manuais + transacoes_financeiras (apenas positivas). receitas e receita_crediario inativos.
-        const [revenuesResult, transactionsResult] = await Promise.all([
-          (async () => {
+      if (type === 'total_inflows') {
+        // Total de Recebimentos: receitas_manuais.
+        const revenuesResult = await (async () => {
             let query = supabase
               .from('receitas_manuais')
               .select('id, status, business_unit, conta, descricao, data, valor, created_at')
@@ -1629,14 +1322,12 @@ function AppContent() {
               descricao: r.descricao,
               created_at: r.created_at
             }));
-          })(),
-          (async (): Promise<any[]> => [])() // tabela que não existe mais
-        ]);
+          })();
 
-        const allData = [...revenuesResult, ...transactionsResult];
+        const allData = [...revenuesResult];
         allData.sort((a: any, b: any) => {
-          const dateA = a.payment_date || a.transaction_date || '';
-          const dateB = b.payment_date || b.transaction_date || '';
+          const dateA = a.payment_date || '';
+          const dateB = b.payment_date || '';
           return dateB.localeCompare(dateA);
         });
 
@@ -1655,7 +1346,7 @@ function AppContent() {
           hasMore: filteredData.length > offset + pageSize
         };
       } else if (type === 'total_outflows') {
-        // Tabela de Total de Pagamentos: SOMENTE contas_a_pagar (card continua somando ap + transações)
+        // Tabela de Total de Pagamentos: contas_a_pagar
         const BATCH = 1000;
         const searchTerm = filters.searchTerm?.trim() || '';
         const searchPattern = searchTerm ? `%${searchTerm.toLowerCase()}%` : '';
@@ -1707,198 +1398,6 @@ function AppContent() {
           hasMore: totalCount > offset + pageSize,
           totalSum
         };
-      } else if (type === 'initial_balance') {
-        // Detalhes: Saldo Inicial — apenas tabela saldos_iniciais; mostrar tudo que existe (outubro, etc.)
-        // Período não filtra aqui para não zerar a lista quando o dashboard está em outro mês
-        let query = supabase
-          .from('saldos_iniciais')
-          .select('import_id, business_unit, balance_date, balance, bank_name, observacao, id, created_at', { count: 'exact' });
-
-        if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-          query = query.in('business_unit', filteredBusinessUnits);
-        } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-          query = query.in('business_unit', filters.businessUnit);
-        } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-          query = query.eq('business_unit', filters.businessUnit);
-        }
-        // Período: quando o usuário escolhe datas e clica Aplicar, filtra por balance_date
-        if (baseStartDate && baseStartDate.trim()) query = query.gte('balance_date', baseStartDate);
-        if (baseEndDate && baseEndDate.trim()) query = query.lte('balance_date', baseEndDate);
-        if (filters.searchTerm && filters.searchTerm.trim() !== '') {
-          const searchLower = `%${filters.searchTerm.toLowerCase()}%`;
-          query = query.or(`bank_name.ilike.${searchLower},business_unit.ilike.${searchLower}`);
-        }
-
-        const { data, error, count } = await query
-          .order('balance_date', { ascending: false })
-          .order('id', { ascending: false })
-          .range(offset, offset + pageSize - 1);
-
-        if (error) throw error;
-
-        const mapped = (data || []).map(bal => ({
-          id: bal.id,
-          source: 'initial_balance',
-          type: 'Saldo Inicial',
-          business_unit: bal.business_unit,
-          balance_date: bal.balance_date,
-          amount: Number(bal.balance) || 0,
-          balance: Number(bal.balance) || 0,
-          bank_name: bal.bank_name || '-',
-          observacao: bal.observacao ?? '',
-          status: 'realizado',
-          created_at: bal.created_at
-        }));
-
-        return {
-          data: mapped,
-          totalCount: count || 0,
-          hasMore: (count || 0) > offset + pageSize
-        };
-      } else if (type === 'mixed') {
-        // Para mixed, carregar de múltiplas fontes e combinar
-        // Por enquanto, vamos carregar todas as fontes e combinar
-        // (pode ser otimizado depois para carregar cada fonte paginada)
-        const [revenuesResult, apResult, transactionsResult, forecastedResult, balancesResult] = await Promise.all([
-          // Receitas (receitas_manuais; tabelas receitas/receita_crediario inativas)
-          (async () => {
-            let query = supabase
-              .from('receitas_manuais')
-              .select('id, status, business_unit, conta, descricao, data, valor', { count: 'exact' })
-              .gte('data', baseStartDate || '')
-              .lte('data', baseEndDate || '');
-            if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-              query = query.in('business_unit', filteredBusinessUnits);
-            } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-              query = query.in('business_unit', filters.businessUnit);
-            } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-              query = query.eq('business_unit', filters.businessUnit);
-            }
-            if (filters.status && filters.status !== 'all') {
-              query = query.eq('status', filters.status === 'realizado' ? 'realizado' : 'previsto');
-            }
-            const { data, error } = await query.order('data', { ascending: false });
-            if (error) return [];
-            return (data || []).map(r => ({
-              id: r.id,
-              business_unit: r.business_unit,
-              payment_date: r.data,
-              amount: Number(r.valor) || 0,
-              status: r.status || 'previsto',
-              chart_of_accounts: r.conta,
-              descricao: r.descricao,
-              source: 'revenues',
-              type: 'Receita'
-            }));
-          })(),
-          // Contas a pagar
-          (async () => {
-            let query = applyContasAPagarImportFilter(
-              supabase
-                .from('contas_a_pagar')
-                .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id', { count: 'exact' }),
-              importFilter
-            );
-
-            if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-              query = query.in('business_unit', filteredBusinessUnits);
-            } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-              query = query.in('business_unit', filters.businessUnit);
-            } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-              query = query.eq('business_unit', filters.businessUnit);
-            }
-
-            if (baseStartDate) query = query.gte('payment_date', baseStartDate);
-            if (baseEndDate) query = query.lte('payment_date', baseEndDate);
-            if (filters.status && filters.status !== 'all') {
-              query = query.eq('status', filters.status === 'realizado' ? 'realizado' : 'previsto');
-            }
-
-            const { data, error } = await query.order('payment_date', { ascending: false });
-            if (error) throw error;
-            return (data || []).map((ap: Record<string, unknown>) => ({
-              ...ap,
-              source: 'accounts_payable',
-              type: 'Conta a Pagar'
-            }));
-          })(),
-          // Transações
-          (async (): Promise<any[]> => [])(), // tabela que não existe mais
-          // Previstos
-          (async (): Promise<any[]> => [])(), // tabela que não existe mais
-          // Saldos iniciais
-          (async () => {
-            let query = supabase
-              .from('saldos_iniciais')
-              .select('import_id, business_unit, balance_date, balance, bank_name, observacao, id', { count: 'exact' })
-              .lte('balance_date', baseEndDate || new Date().toISOString().split('T')[0]);
-
-            if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-              query = query.in('business_unit', filteredBusinessUnits);
-            } else if (Array.isArray(filters.businessUnit) && filters.businessUnit.length > 0) {
-              query = query.in('business_unit', filters.businessUnit);
-            } else if (filters.businessUnit && filters.businessUnit !== 'all') {
-              query = query.eq('business_unit', filters.businessUnit);
-            }
-
-            const { data, error } = await query.order('balance_date', { ascending: false });
-            if (error) throw error;
-            
-            // Agrupar por banco e business_unit (manter lógica existente)
-            const grouped = (data || []).reduce((acc: any, bal: any) => {
-              const bankName = bal.bank_name || '-';
-              const key = `${bankName}_${bal.business_unit || '-'}`;
-              if (!acc[key]) {
-                acc[key] = {
-                  bank_name: bankName,
-                  business_unit: bal.business_unit,
-                  balance: 0,
-                  balance_date: bal.balance_date,
-                  amount: 0,
-                  source: 'initial_balance',
-                  type: 'Saldo Inicial'
-                };
-              }
-              if (!acc[key].balance_date || bal.balance_date > acc[key].balance_date) {
-                acc[key].balance_date = bal.balance_date;
-                acc[key].balance = bal.balance;
-                acc[key].amount = bal.balance;
-              }
-              return acc;
-            }, {});
-            
-            return Object.values(grouped);
-          })()
-        ]);
-
-        // Combinar todos os resultados
-        const allData = [...revenuesResult, ...apResult, ...transactionsResult, ...forecastedResult, ...balancesResult];
-
-        // Ordenar por data (mais recente primeiro)
-        allData.sort((a: any, b: any) => {
-          const dateA = a.payment_date || a.transaction_date || a.due_date || a.balance_date || '';
-          const dateB = b.payment_date || b.transaction_date || b.due_date || b.balance_date || '';
-          return dateB.localeCompare(dateA);
-        });
-
-        // Aplicar busca de texto se houver (no front, já que é mixed)
-        let filteredData = allData;
-        if (filters.searchTerm && filters.searchTerm.trim() !== '') {
-          const searchLower = filters.searchTerm.toLowerCase();
-          filteredData = allData.filter(item => 
-            JSON.stringify(item).toLowerCase().includes(searchLower)
-          );
-        }
-
-        // Aplicar paginação
-        const paginatedData = filteredData.slice(offset, offset + pageSize);
-        const totalCount = filteredData.length;
-
-        return {
-          data: paginatedData,
-          totalCount,
-          hasMore: totalCount > offset + pageSize
-        };
       }
 
       return { data: [], totalCount: 0, hasMore: false };
@@ -1908,7 +1407,7 @@ function AppContent() {
     }
   };
 
-  const openKPIDetail = (title: string, data: any[], type: 'accounts_payable' | 'revenues' | 'transactions' | 'generic' | 'mixed' | 'total_inflows' | 'total_outflows' | 'initial_balance', sourceTables?: string[]) => {
+  const openKPIDetail = (title: string, data: any[], type: DetailModalType, sourceTables?: string[]) => {
     // Período atual do dashboard (mesmo que está filtrado no card)
     const periodStart = filters.startDate?.trim() || getDefaultPeriod().start;
     const periodEnd = filters.endDate?.trim() || getDefaultPeriod().end;
@@ -1990,32 +1489,6 @@ function AppContent() {
     return { forecasted, actual };
   }, [getFilteredAccountsPayable, filters.startDate, filters.endDate]);
 
-  // Calculate totals from forecasted entries
-  // Dados já vêm filtrados do banco por data e business_unit
-  // Apenas aplica filtros de lógica de negócio (operacional, não-receita)
-  const forecastedEntriesTotals = useMemo(() => {
-    console.log('Forecasted Entries:', forecastedEntries);
-
-    // Os dados já vêm filtrados do banco em loadDataFromSupabase:
-    // - Por data (startDate/endDate)
-    // - Por business_unit (quando há filtros de empresas/grupos)
-    // Apenas aplicamos filtros de lógica de negócio aqui
-    const filtered = forecastedEntries.filter(entry => {
-      const isOperational = !nonOperationalAccounts.some(account =>
-        entry.chart_of_accounts?.toLowerCase() === account.toLowerCase()
-      );
-
-      // Exclude "Movimento em Dinheiro" as it goes to revenues
-      const isNotRevenue = !entry.chart_of_accounts?.toLowerCase().includes('movimento em dinheiro');
-
-      return isOperational && isNotRevenue;
-    });
-
-    const total = filtered.reduce((sum, entry) => sum + (entry.amount || 0), 0);
-
-    return { forecasted: total, actual: 0 };
-  }, [forecastedEntries, nonOperationalAccounts]);
-
   // Totais de receita a partir de receitas_manuais (tabelas receitas/receita_crediario inativas)
   const revenueTotals = useMemo(() => {
     const forecasted = receitasManuais
@@ -2026,111 +1499,6 @@ function AppContent() {
       .reduce((sum, r) => sum + (Number(r.valor) || 0), 0);
     return { forecasted, actual };
   }, [receitasManuais]);
-
-  // Receita crediário inativa
-  const receitaCrediarioTotals = useMemo(() => ({ forecasted: 0, actual: 0 }), []);
-
-  // Dados já vêm filtrados do banco por data e business_unit
-  // Apenas calcula totais por status e tipo (inflow/outflow), excluindo contas não operacionais
-  const transactionTotals = useMemo(() => {
-    console.log('Financial Transactions:', financialTransactions);
-
-    // Os dados já vêm filtrados do banco em loadDataFromSupabase:
-    // - Por data (startDate/endDate)
-    // - Por business_unit (quando há filtros de empresas/grupos)
-    // Apenas aplicamos filtros de lógica de negócio (excluir contas não operacionais) e calculamos totais
-    const filtered = financialTransactions.filter(t => {
-      // Exclude non-operational accounts for outflows
-      const isOperational = t.amount >= 0 || !nonOperationalAccounts.some(account =>
-        t.chart_of_accounts?.toLowerCase() === account.toLowerCase()
-      );
-      return isOperational;
-    });
-
-    // Previsto = previsto ou pendente; Realizado = realizado ou pago (null tratado como realizado para inflows)
-    const statusLower = (s: string) => String(s || '').toLowerCase().trim();
-    const isPrevisto = (t: any) => ['previsto', 'pendente'].includes(statusLower(t.status));
-    const isRealizadoStrict = (t: any) => ['realizado', 'pago'].includes(statusLower(t.status));
-    const isRealizadoOrNull = (t: any) => isRealizadoStrict(t) || !t.status?.trim();
-    const num = (v: any) => Number(v) || 0;
-
-    // Inflows (positivos): previsto/realizado
-    const forecastedInflows = filtered
-      .filter(t => isPrevisto(t) && num(t.amount) > 0)
-      .reduce((sum, t) => sum + num(t.amount), 0);
-
-    const actualInflows = filtered
-      .filter(t => isRealizadoOrNull(t) && num(t.amount) > 0)
-      .reduce((sum, t) => sum + num(t.amount), 0);
-
-    // Outflows (negativos) para Total de Pagamentos: previsto/pendente → previsto; realizado/pago → realizado
-    const forecastedOutflows = Math.abs(filtered
-      .filter(t => isPrevisto(t) && num(t.amount) < 0)
-      .reduce((sum, t) => sum + num(t.amount), 0));
-
-    const actualOutflows = Math.abs(filtered
-      .filter(t => isRealizadoStrict(t) && num(t.amount) < 0)
-      .reduce((sum, t) => sum + num(t.amount), 0));
-
-    return {
-      inflows: { forecasted: forecastedInflows, actual: actualInflows },
-      outflows: { forecasted: forecastedOutflows, actual: actualOutflows }
-    };
-  }, [financialTransactions, nonOperationalAccounts]);
-
-  // CMV - dados de vendas_por_usuario (coluna custo)
-  const getFilteredCMVDRE = useMemo(() => {
-    const periodStart = filters.startDate?.trim() || getDefaultPeriod().start;
-    const periodEnd = filters.endDate?.trim() || getDefaultPeriod().end;
-    const toDateStr = (d: any) => (d == null ? '' : String(d).split('T')[0]);
-    return (vendasPorUsuarioRows || [])
-      .filter(r => toDateStr(r.data) >= periodStart && toDateStr(r.data) <= periodEnd)
-      .map(r => ({
-        id: r.id ?? `vpu-${r.business_unit}-${r.data}-${r.usuario}`,
-        status: 'realizado',
-        business_unit: r.business_unit,
-        chart_of_accounts: 'CMV',
-        issue_date: r.data,
-        amount: Number(r.custo) || 0,
-        creditor: r.usuario ?? '',
-        payment_date: r.data,
-        usuario: r.usuario
-      }));
-  }, [vendasPorUsuarioRows, filters.startDate, filters.endDate]);
-
-
-  // Dados detalhados para Resultado Operacional (receita - CMV - despesas)
-  const getFilteredOperationalResult = useMemo(() => {
-    // Receita Direta da Entrega de Resultado (vendas_por_usuario) no período atual
-    const revenueData = getFilteredDirectRevenueSales.map(r => ({
-      ...r,
-      source: 'vendas_por_usuario',
-      type: 'Receita',
-      category: 'Receita Direta'
-    }));
-
-    // CMV de vendas_por_usuario (coluna custo)
-    const cmvData = getFilteredCMVDRE.map(item => ({
-      ...item,
-      source: 'vendas_por_usuario',
-      type: 'CMV',
-      category: 'Custo de Mercadoria Vendida',
-      amount: -Math.abs(item.amount || 0) // Negativo para custo
-    }));
-
-    const expensesData = getFilteredExpenses.map(item => ({
-      ...item,
-      type: 'Despesa',
-      category: 'Despesa Operacional',
-      amount: -Math.abs(item.amount || 0) // Negativo para despesa
-    }));
-
-    return [...revenueData, ...cmvData, ...expensesData];
-  }, [getFilteredDirectRevenueSales, getFilteredCMVDRE, getFilteredExpenses]);
-
-  // Referência para evitar warning de variável não usada (será usado quando modais de detalhes forem implementados)
-  void getFilteredFinalBalance;
-  void getFilteredOperationalResult;
 
   // CMV de vendas_por_usuario (coluna custo) - forecasted = período anterior
   const cmvTotals = useMemo(() => ({
@@ -2237,30 +1605,25 @@ function AppContent() {
   ]);
 
   const kpiData = useMemo(() => {
-    const baseKpis = calculateKPIs(filteredData);
+    const baseKpis = calculateKPIs([]);
 
     // Receita Direta (Entrega de Resultado): usar vendas_por_usuario
     // "forecasted" aqui passa a ser "Período anterior" (mesmo intervalo, deslocado para trás)
     const totalRevenueForecasted = directRevenueSalesTotals?.previous ?? revenueTotals.forecasted;
     const totalRevenueActual = directRevenueSalesTotals?.actual ?? revenueTotals.actual;
 
-    // Add accounts payable to forecasted and actual outflows
-    // Add revenues + receita_crediario to forecasted and actual inflows
-    // Add financial transactions (apenas valores positivos para recebimentos)
-    // Total de Recebimentos = Receitas + Receita Crediário + Transações positivas
-    const totalInflowsForecasted = revenueTotals.forecasted + receitaCrediarioTotals.forecasted + transactionTotals.inflows.forecasted;
-    const totalInflowsActual = revenueTotals.actual + receitaCrediarioTotals.actual + transactionTotals.inflows.actual;
-    
-    // Total de Pagamentos = Contas a Pagar + Transações negativas (previsto/realizado)
-    // Deve corresponder a getFilteredTotalOutflows (getFilteredAccountsPayable + transações negativas)
-    const totalOutflowsForecasted = accountsPayableTotals.forecasted + transactionTotals.outflows.forecasted;
-    const totalOutflowsActual = accountsPayableTotals.actual + transactionTotals.outflows.actual;
+    // Total de Recebimentos = receitas_manuais
+    const totalInflowsForecasted = revenueTotals.forecasted;
+    const totalInflowsActual = revenueTotals.actual;
+
+    // Total de Pagamentos = contas_a_pagar (previsto/realizado); deve corresponder a getFilteredTotalOutflows
+    const totalOutflowsForecasted = accountsPayableTotals.forecasted;
+    const totalOutflowsActual = accountsPayableTotals.actual;
 
     // Total de Despesas: mesma lógica do Total de Pagamentos
     // AP: realizado = payment_date no período; previsto = due_date no período
-    // Transações: previsto/realizado por status (transaction_date já filtrado no carregamento)
-    const totalExpensesForecasted = accountsPayableTotals.forecasted + transactionTotals.outflows.forecasted;
-    const totalExpensesActual = accountsPayableTotals.actual + transactionTotals.outflows.actual;
+    const totalExpensesForecasted = accountsPayableTotals.forecasted;
+    const totalExpensesActual = accountsPayableTotals.actual;
 
     const result = {
       ...baseKpis,
@@ -2441,7 +1804,7 @@ function AppContent() {
     };
 
     return result;
-  }, [filteredData, accountsPayableTotals, forecastedEntriesTotals, revenueTotals, receitaCrediarioTotals, transactionTotals, cmvTotals, getFilteredInitialBalancesRaw, companies, filters, showLatestInitialBalance, initialBalances]);
+  }, [accountsPayableTotals, revenueTotals, cmvTotals, getFilteredInitialBalancesRaw, companies, filters, showLatestInitialBalance, initialBalances]);
 
 
   // Calculate daily cash flow based on actual data from database (SEM filtro de período)
@@ -2460,77 +1823,53 @@ function AppContent() {
       return normalizedCompanyCodes.includes(normalizedBU);
     };
 
+    // Antes cada dia filtrava as listas inteiras (≈730 dias × ~10 mil linhas). Agora as linhas são
+    // separadas por data uma vez, na mesma ordem, e cada dia soma só as suas: mesmo resultado.
+    const groupByDate = (rows: any[], dateOf: (row: any) => any, keep: (row: any) => boolean) => {
+      const map = new Map<any, any[]>();
+      for (const row of rows) {
+        if (!keep(row)) continue;
+        const key = dateOf(row);
+        const list = map.get(key);
+        if (list) list.push(row);
+        else map.set(key, [row]);
+      }
+      return map;
+    };
+    const statusOf = (row: any) => row.status?.toLowerCase();
+    // Saldo Inicial: apenas saldos com balance_date do dia (se não tem data, não entra)
+    const balancesByDate = groupByDate(initialBalances, bal => bal?.balance_date, bal => filterByCompany(bal) && !!bal?.balance_date);
+    const revenuesForecastedByDate = groupByDate(getFilteredRevenues, r => r.payment_date, r => filterByCompany(r) && (statusOf(r) === 'previsto' || statusOf(r) === 'pendente'));
+    const revenuesActualByDate = groupByDate(getFilteredRevenues, r => r.payment_date, r => filterByCompany(r) && statusOf(r) === 'realizado');
+    const apForecastedByDate = groupByDate(accountsPayable, ap => ap.payment_date, ap => filterByCompany(ap) && statusOf(ap) === 'previsto');
+    const apActualByDate = groupByDate(accountsPayable, ap => ap.payment_date, ap => filterByCompany(ap) && statusOf(ap) === 'realizado');
+    const sumBalances = (rows: any[] = []) => rows.reduce((sum, bal) => {
+      const balanceValue = bal?.balance;
+      if (balanceValue === null || balanceValue === undefined || balanceValue === '') {
+        return sum;
+      }
+      const parsed = parseFloat(String(balanceValue));
+      return sum + (isNaN(parsed) ? 0 : parsed);
+    }, 0);
+    const sumRevenues = (rows: any[] = []) => rows.reduce((sum, r) => sum + (r.amount || 0), 0);
+    const sumPayables = (rows: any[] = []) => rows.reduce((sum, ap) => {
+      const amount = parseFloat(ap.amount || 0);
+      return sum + (isNaN(amount) ? 0 : amount);
+    }, 0);
+
     for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
       const dateStr = d.toISOString().split('T')[0];
 
-      let dayInitialBalance: number;
-      let dayForecastedInflows: number;
-      let dayActualInflows: number;
-      let dayForecastedOutflows: number;
-      let dayActualOutflows: number;
-      let forecastedBalance: number;
-      let actualBalance: number;
+      // MODO DIÁRIO: apenas os movimentos daquele dia (não acumulado)
+      const dayInitialBalance = sumBalances(balancesByDate.get(dateStr));
+      const dayForecastedInflows = sumRevenues(revenuesForecastedByDate.get(dateStr));
+      const dayActualInflows = sumRevenues(revenuesActualByDate.get(dateStr));
+      const dayForecastedOutflows = sumPayables(apForecastedByDate.get(dateStr));
+      const dayActualOutflows = sumPayables(apActualByDate.get(dateStr));
 
-        // MODO DIÁRIO: calcula APENAS os MOVIMENTOS DAQUELE DIA específico (não acumulado)
-        // Saldo Inicial: apenas saldos com balance_date === dateStr (saldo inicial do dia, atualizado manualmente via planilha)
-        dayInitialBalance = initialBalances
-          .filter(bal => {
-            if (!filterByCompany(bal)) return false;
-            const balanceDate = bal?.balance_date;
-            if (!balanceDate) return false; // Se não tem data, não inclui (precisa ter data específica)
-            return balanceDate === dateStr;
-          })
-          .reduce((sum, bal) => {
-            const balanceValue = bal?.balance;
-            if (balanceValue === null || balanceValue === undefined || balanceValue === '') {
-              return sum;
-            }
-            const parsed = parseFloat(String(balanceValue));
-            return sum + (isNaN(parsed) ? 0 : parsed);
-          }, 0);
-
-        // Recebimentos Previstos DO dia específico (apenas === dateStr)
-        dayForecastedInflows = getFilteredRevenues
-          .filter(r => filterByCompany(r) && r.payment_date === dateStr && (r.status?.toLowerCase() === 'previsto' || r.status?.toLowerCase() === 'pendente'))
-          .reduce((sum, r) => sum + (r.amount || 0), 0) +
-          financialTransactions
-            .filter(t => filterByCompany(t) && t.transaction_date === dateStr && t.amount > 0 && t.status?.toLowerCase() === 'previsto')
-            .reduce((sum, t) => sum + (t.amount || 0), 0);
-
-        // Recebimentos Realizados DO dia específico (apenas === dateStr)
-        dayActualInflows = getFilteredRevenues
-          .filter(r => filterByCompany(r) && r.payment_date === dateStr && r.status?.toLowerCase() === 'realizado')
-          .reduce((sum, r) => sum + (r.amount || 0), 0) +
-          financialTransactions
-            .filter(t => filterByCompany(t) && t.transaction_date === dateStr && t.amount > 0 && t.status?.toLowerCase() === 'realizado')
-            .reduce((sum, t) => sum + (t.amount || 0), 0);
-
-        // Pagamentos Previstos DO dia específico (apenas === dateStr)
-        dayForecastedOutflows = accountsPayable
-          .filter(ap => filterByCompany(ap) && ap.payment_date === dateStr && ap.status?.toLowerCase() === 'previsto')
-          .reduce((sum, ap) => {
-            const amount = parseFloat(ap.amount || 0);
-            return sum + (isNaN(amount) ? 0 : amount);
-          }, 0) +
-          financialTransactions
-            .filter(t => filterByCompany(t) && t.transaction_date === dateStr && t.amount < 0 && t.status?.toLowerCase() === 'previsto')
-            .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
-
-        // Pagamentos Realizados DO dia específico (apenas === dateStr)
-        dayActualOutflows = accountsPayable
-          .filter(ap => filterByCompany(ap) && ap.payment_date === dateStr && ap.status?.toLowerCase() === 'realizado')
-          .reduce((sum, ap) => {
-            const amount = parseFloat(ap.amount || 0);
-            return sum + (isNaN(amount) ? 0 : amount);
-          }, 0) +
-          financialTransactions
-            .filter(t => filterByCompany(t) && t.transaction_date === dateStr && t.amount < 0 && t.status?.toLowerCase() === 'realizado')
-            .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
-
-        // Saldo Final = Saldo Inicial do dia + Recebimentos do dia - Pagamentos do dia
-        // Cada dia mostra apenas a movimentação daquele dia específico
-        forecastedBalance = dayInitialBalance + dayForecastedInflows - dayForecastedOutflows;
-        actualBalance = dayInitialBalance + dayActualInflows - dayActualOutflows;
+      // Saldo Final = Saldo Inicial do dia + Recebimentos do dia - Pagamentos do dia
+      const forecastedBalance = dayInitialBalance + dayForecastedInflows - dayForecastedOutflows;
+      const actualBalance = dayInitialBalance + dayActualInflows - dayActualOutflows;
 
       days.push({
         date: dateStr,
@@ -2555,7 +1894,7 @@ function AppContent() {
     }
 
     return days;
-  }, [getFilteredRevenues, accountsPayable, forecastedEntries, financialTransactions, initialBalances, companies, getFilteredCompanyCodesNormalized]);
+  }, [getFilteredRevenues, accountsPayable, initialBalances, companies, getFilteredCompanyCodesNormalized]);
 
   const uniqueGroups = useMemo(() => [...new Set(companies.map(c => c.group_name))], [companies]);
   const companiesForSidebar = useMemo(() =>
@@ -2641,155 +1980,6 @@ function AppContent() {
     [monthlyComparisonData, companies]
   );
 
-  const cashFlowTableData = useMemo(() => [], []);
-
-  const analyticalInsightsData = useMemo(() => {
-    const insights: any[] = [];
-
-    // Check for negative forecasted balances
-    const negativeDays = dailyCashFlow.filter(day => day.forecastedBalance < 0);
-
-    if (negativeDays.length > 0) {
-      // Find the most critical day (lowest balance)
-      const criticalDay = negativeDays.reduce((min, day) =>
-        day.forecastedBalance < min.forecastedBalance ? day : min
-      );
-
-      // Analyze expenses by category for negative days
-      const categoryExpenses: { [key: string]: number } = {};
-
-      negativeDays.forEach(day => {
-        // Get expenses for this day
-        const dayExpenses = accountsPayable.filter(ap =>
-          ap.payment_date === day.date && ap.status?.toLowerCase() === 'previsto'
-        );
-
-        dayExpenses.forEach(expense => {
-          // Nota: contas_a_pagar não tem coluna 'expense_category', apenas chart_of_accounts
-          const category = expense.chart_of_accounts || 'Sem categoria';
-          categoryExpenses[category] = (categoryExpenses[category] || 0) + (expense.amount || 0);
-        });
-
-        // Include forecasted entries
-        const dayForecasted = forecastedEntries.filter(e =>
-          e.payment_date === day.date && e.chart_of_accounts !== 'Movimento em Dinheiro'
-        );
-
-        dayForecasted.forEach(entry => {
-          // Nota: previstos não tem coluna 'expense_category', apenas chart_of_accounts
-          const category = entry.chart_of_accounts || 'Sem categoria';
-          categoryExpenses[category] = (categoryExpenses[category] || 0) + (entry.amount || 0);
-        });
-      });
-
-      // Sort categories by amount
-      const topCategories = Object.entries(categoryExpenses)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([category, amount]) => ({
-          category,
-          amount,
-          formatted: new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(amount)
-        }));
-
-      // Format critical dates
-      const criticalDates = negativeDays
-        .sort((a, b) => a.forecastedBalance - b.forecastedBalance)
-        .slice(0, 5)
-        .map(day => ({
-          date: new Date(day.date).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }),
-          balance: new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(day.forecastedBalance),
-          balanceValue: day.forecastedBalance
-        }));
-
-      insights.push({
-        type: 'warning',
-        title: '⚠️ Alerta: Saldo Previsto Negativo Detectado',
-        description: `Identificamos ${negativeDays.length} dia(s) com saldo previsto negativo no período analisado.`,
-        details: [
-          `💰 Dia mais crítico: ${new Date(criticalDay.date).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' })} com saldo de ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(criticalDay.forecastedBalance)}`,
-          '',
-          '📊 Maiores categorias de despesa:',
-          ...topCategories.map((cat, idx) => `${idx + 1}. ${cat.category}: ${cat.formatted}`),
-          '',
-          '📅 Dias que requerem atenção:',
-          ...criticalDates.map(d => `   • ${d.date}: ${d.balance}`)
-        ].join('\n'),
-        severity: 'high'
-      });
-
-      // Add recommendation
-      insights.push({
-        type: 'recommendation',
-        title: '💡 Recomendações',
-        description: 'Ações sugeridas para equilibrar o fluxo de caixa:',
-        details: [
-          '1. Considere negociar o adiamento de pagamentos nas categorias: ' + topCategories.map(c => c.category).join(', '),
-          '2. Antecipe recebimentos ou busque linhas de crédito para os dias críticos',
-          '3. Revise despesas não essenciais no período',
-          '4. Monitore diariamente o saldo nos dias identificados'
-        ].join('\n'),
-        severity: 'medium'
-      });
-    } else {
-      insights.push({
-        type: 'success',
-        title: '✅ Fluxo de Caixa Saudável',
-        description: 'O saldo previsto permanece positivo durante todo o período analisado.',
-        details: 'Não foram identificados riscos imediatos de déficit no fluxo de caixa.',
-        severity: 'low'
-      });
-    }
-
-    return insights;
-  }, [dailyCashFlow, accountsPayable, forecastedEntries]);
-
-  const topAccountsImpact = useMemo(() => {
-    const negativeDays = dailyCashFlow.filter(day => day.forecastedBalance < 0);
-
-    if (negativeDays.length === 0) return [];
-
-    const accountTotals: { [key: string]: number } = {};
-
-    negativeDays.forEach(day => {
-      const dayExpenses = getFilteredAccountsPayable.filter(ap =>
-        ap.payment_date === day.date && ap.status?.toLowerCase() === 'previsto'
-      );
-
-      dayExpenses.forEach(expense => {
-        const account = expense.chart_of_accounts || 'Sem categoria';
-        accountTotals[account] = (accountTotals[account] || 0) + (expense.amount || 0);
-      });
-
-      const dayForecasted = getFilteredForecastedEntries.filter(e =>
-        e.payment_date === day.date && e.chart_of_accounts !== 'Movimento em Dinheiro'
-      );
-
-      dayForecasted.forEach(entry => {
-        const account = entry.chart_of_accounts || 'Sem categoria';
-        accountTotals[account] = (accountTotals[account] || 0) + (entry.amount || 0);
-      });
-
-      const dayTransactions = getFilteredTransactions.filter(t =>
-        t.transaction_date === day.date && t.amount < 0 && t.status?.toLowerCase() === 'previsto'
-      );
-
-      dayTransactions.forEach(trans => {
-        const account = trans.chart_of_accounts || 'Sem categoria';
-        accountTotals[account] = (accountTotals[account] || 0) + Math.abs(trans.amount || 0);
-      });
-    });
-
-    return Object.entries(accountTotals)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([account, amount]) => ({ account, amount }));
-  }, [dailyCashFlow, getFilteredAccountsPayable, getFilteredForecastedEntries, getFilteredTransactions]);
-
-  const expenseBreakdownData = useMemo(() => ({
-    expenses: [],
-    recommendations: []
-  }), []);
   // Generate intelligent alerts data based on daily cash flow
   const alertsData = useMemo(() => {
     const alerts: any[] = [];
@@ -2807,21 +1997,6 @@ function AppContent() {
             const group = ap.chart_of_accounts || 'Não classificado';
             groupTotals[group] = (groupTotals[group] || 0) + Math.abs(ap.amount || 0);
           });
-
-        getFilteredForecastedEntries
-          .filter(e => e.payment_date === dateStr && e.chart_of_accounts !== 'Movimento em Dinheiro')
-          .forEach(e => {
-            const group = e.chart_of_accounts || 'Não classificado';
-            groupTotals[group] = (groupTotals[group] || 0) + Math.abs(e.amount || 0);
-          });
-
-        getFilteredTransactions
-          .filter(t => t.transaction_date === dateStr && t.amount < 0 && t.status?.toLowerCase() === 'previsto')
-          .forEach(t => {
-            // Nota: transacoes_financeiras não tem coluna 'description', apenas chart_of_accounts
-            const group = t.chart_of_accounts || 'Não classificado';
-            groupTotals[group] = (groupTotals[group] || 0) + Math.abs(t.amount || 0);
-          });
       } else {
         // Actual outflows
         getFilteredAccountsPayable
@@ -2829,14 +2004,6 @@ function AppContent() {
           .forEach(ap => {
             const group = ap.chart_of_accounts || 'Não classificado';
             groupTotals[group] = (groupTotals[group] || 0) + Math.abs(ap.amount || 0);
-          });
-
-        getFilteredTransactions
-          .filter(t => t.transaction_date === dateStr && t.amount < 0 && t.status?.toLowerCase() === 'realizado')
-          .forEach(t => {
-            // Nota: transacoes_financeiras não tem coluna 'description', apenas chart_of_accounts
-            const group = t.chart_of_accounts || 'Não classificado';
-            groupTotals[group] = (groupTotals[group] || 0) + Math.abs(t.amount || 0);
           });
       }
 
@@ -2900,7 +2067,7 @@ function AppContent() {
     return alerts
       .sort((a, b) => a.amount - b.amount) // Most negative first
       .slice(0, 5);
-  }, [dailyCashFlow, getFilteredAccountsPayable, getFilteredForecastedEntries, getFilteredTransactions]);
+  }, [dailyCashFlow, getFilteredAccountsPayable]);
 
   // Função para lidar com cliques no botão de desbloqueio
   const handleUnlockClick = () => {
@@ -2949,8 +2116,8 @@ function AppContent() {
         companies={companiesForSidebar}
         groups={uniqueGroups}
         banks={availableBanks}
-        currentPage={currentPage}
-        onPageChange={setCurrentPage}
+        currentPage="cashflow"
+        onPageChange={() => {}}
         isCollapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
         onTogglePresentationMode={togglePresentationMode}
@@ -2964,7 +2131,7 @@ function AppContent() {
       )}
       
       <div className="flex-1 overflow-auto scrollbar-vertical">
-        <div className={`${presentationMode ? 'p-4' : 'p-8'} ${(initialLoading || loading.isLoading) ? 'pointer-events-none select-none' : ''}`}>
+        <div className={`${presentationMode ? 'p-4' : 'p-8'} ${initialLoading ? 'pointer-events-none select-none' : ''}`}>
           {presentationMode && (
             <div className="flex justify-between items-center mb-4">
               <h1 className={`text-2xl font-bold ${darkMode ? 'text-slate-100' : 'text-gray-900'}`}>Dashboard Financeiro - Rede Tem Preço & X Brother</h1>
@@ -3044,43 +2211,7 @@ function AppContent() {
             </div>
           )}
 
-          {loading.isLoading && (
-            <div className="bg-marsala-50 border border-marsala-200 rounded-lg p-4 mb-6">
-              <div className="flex items-center space-x-3">
-                <div className="w-5 h-5 border-2 border-marsala-600 border-t-transparent rounded-full animate-spin"></div>
-                <div className="flex-1">
-                  <p className="text-marsala-800 font-medium">
-                    Processando: {loading.currentFile}
-                  </p>
-                  {loading.currentIndex && loading.totalFiles && (
-                    <p className="text-marsala-600 text-sm mt-1">
-                      Arquivo {loading.currentIndex} de {loading.totalFiles}
-                    </p>
-                  )}
-                  {loading.progress && (
-                    <p className="text-marsala-700 text-sm mt-1 font-semibold">
-                      {loading.progress}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-          
-          {loading.allCompleted && !loading.isLoading && (
-            <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-6">
-              <div className="flex items-center space-x-3">
-                <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                </svg>
-                <p className="text-green-800 font-medium">
-                  Todos os arquivos foram processados com sucesso!
-                </p>
-              </div>
-            </div>
-          )}
-
-          {currentPage === 'cashflow' && (
+          {(
             <>
               {/* Cash Flow Variation Cards */}
               <div className="mb-6">
@@ -3206,7 +2337,7 @@ function AppContent() {
                         color="green"
                         section="cashflow"
                         darkMode={darkMode}
-                        onViewDetails={() => openKPIDetail('Detalhes: Total de Recebimentos', getFilteredTotalInflows, 'total_inflows', ['receitas', 'transacoes_financeiras'])}
+                        onViewDetails={() => openKPIDetail('Detalhes: Total de Recebimentos', getFilteredTotalInflows, 'total_inflows', ['receitas_manuais'])}
                       loading={dataLoading}
                       />
                       <KPICard
@@ -3217,7 +2348,7 @@ function AppContent() {
                         color="red"
                         section="cashflow"
                         darkMode={darkMode}
-                        onViewDetails={() => openKPIDetail('Detalhes: Total de Pagamentos', getFilteredTotalOutflowsTable, 'total_outflows', ['contas_a_pagar', 'transacoes_financeiras'])}
+                        onViewDetails={() => openKPIDetail('Detalhes: Total de Pagamentos', getFilteredTotalOutflowsTable, 'total_outflows', ['contas_a_pagar'])}
                         forecastedLabel="Previsto (por vencimento)"
                         actualLabel="Realizado (por pagamento)"
                       loading={dataLoading}
@@ -3507,96 +2638,21 @@ function AppContent() {
             </>
           )}
 
-          {currentPage === 'analytical' && (
-            <div className="space-y-8">
-              {/* Cash Flow Table */}
-              <CashFlowTable data={cashFlowTableData} darkMode={darkMode} />
-
-              {/* Analytical Insights */}
-              <div>
-                <h2 className="text-xl font-bold text-gray-800 mb-4">Análise Comparativa</h2>
-                <AnalyticalInsights
-                  data={analyticalInsightsData}
-                  cashShortageDate={dailyCashFlow.find(d => d.forecastedBalance < 0)?.date}
-                  topAccounts={topAccountsImpact}
-                />
-              </div>
-
-              {/* Expense Breakdown */}
-              <ExpenseBreakdown 
-                expenses={expenseBreakdownData.expenses}
-                recommendations={expenseBreakdownData.recommendations}
-              />
-            </div>
-          )}
-
-          {currentPage === 'dre' && (
-            <>
-              {!dreWarningClosed && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                  <div className={`max-w-md w-full mx-4 rounded-lg shadow-xl ${
-                    darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'
-                  } border`}>
-                    <div className="p-6">
-                      <div className="text-center mb-6">
-                        <div className="text-6xl mb-4">🚧</div>
-                        <h2 className={`text-xl font-semibold mb-2 ${
-                          darkMode ? 'text-slate-100' : 'text-gray-800'
-                        }`}>
-                          Análise DRE em desenvolvimento
-                        </h2>
-                        <p className={`text-sm ${
-                          darkMode ? 'text-slate-300' : 'text-gray-600'
-                        }`}>
-                          Em breve, você terá insights completos aqui.
-                        </p>
-                      </div>
-                      
-                      <div className="flex justify-end">
-                        <button
-                          onClick={() => setDreWarningClosed(true)}
-                          className={`px-6 py-2 rounded-lg font-medium transition-colors ${
-                            darkMode 
-                              ? 'bg-blue-600 hover:bg-blue-700 text-white' 
-                              : 'bg-blue-600 hover:bg-blue-700 text-white'
-                          }`}
-                        >
-                          Entendi
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-              
-              {dreWarningClosed && (
-                <DREPage
-                  accountsPayable={accountsPayable}
-                  financialTransactions={financialTransactions}
-                  forecastedEntries={forecastedEntries}
-                  revenuesDRE={revenuesDRE}
-                  cmvDRE={cmvDRE}
-                  nonOperationalAccounts={nonOperationalAccounts}
-                  filters={filters}
-                  companies={companies}
-                  darkMode={darkMode}
-                  onRefresh={refreshWithCurrentFilters}
-                  loading={dataLoading}
-                />
-              )}
-            </>
-          )}
-
         </div>
       </div>
 
+      {companyFormMounted && (
+      <Suspense fallback={null}>
       <CompanyFormModal
         isOpen={companyFormModalOpen}
         onClose={() => setCompanyFormModalOpen(false)}
         onSave={handleSaveCompany}
         darkMode={darkMode}
       />
-      {importRole === 'admin' && (
+      </Suspense>
+      )}
+      {importRole === 'admin' && companyEditMounted && (
+        <Suspense fallback={null}>
         <CompanyEditModal
           isOpen={companyEditModalOpen}
           onClose={() => setCompanyEditModalOpen(false)}
@@ -3605,8 +2661,11 @@ function AppContent() {
           onRefresh={handleRefreshCompanies}
           darkMode={darkMode}
         />
+        </Suspense>
       )}
 
+      {detailModalMounted && (
+      <Suspense fallback={null}>
       <KPIDetailModal
         isOpen={modalState.isOpen}
         onClose={closeModal}
@@ -3623,6 +2682,8 @@ function AppContent() {
         validUnitCodes={companies.map((c: any) => normalizeCode(c.company_code))}
         onShowToast={(id) => setActiveToast(id)}
       />
+      </Suspense>
+      )}
 
       <ErrorModal
         isOpen={errorModal.isOpen}
