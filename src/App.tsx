@@ -34,17 +34,12 @@ import { computeInvestimentoValuesMap } from './lib/dreInvestimentoValues';
 import { computeFinanciamentoValuesMap } from './lib/dreFinanciamentoValues';
 import { computeOutrasReceitasDespesasValuesMap } from './lib/dreOutrasReceitasDespesasValues';
 import { CAP_COA_MATCH_DISMISSED_STORAGE_KEY } from './lib/importAdminCode';
+import { applyContasAPagarImportFilter, loadImportFilter } from './lib/importFilter';
+import { fetchAllPages } from './lib/fetchAllPages';
 
 /** Mínimo entre duas leituras do selo "última atualização" (contas a pagar); recarga da página reseta. */
 const CONTAS_PAGAR_METADATA_MIN_INTERVAL_MS = 60 * 60 * 1000;
 
-/** Contas a pagar: importações ativas ou sem import_id (ex.: carga direta no Supabase). */
-function applyContasAPagarImportFilter(query: any, activeImportIds: string[]): any {
-  if (activeImportIds.length > 0) {
-    return query.or(`import_id.in.(${activeImportIds.join(',')}),import_id.is.null`);
-  }
-  return query.is('import_id', null);
-}
 
 function AppContent() {
   // Sistema de notificações
@@ -509,17 +504,13 @@ function AppContent() {
         setCompanies(companiesData);
       }
 
-      const { data: importsData, error: importsError } = await supabase
-        .from('importacoes')
-        .select('id, is_deleted');
+      const importFilter = await loadImportFilter();
 
-      if (importsError) throw importsError;
-
-      const activeImportIds = (importsData || [])
-        .filter((imp: any) => !imp.is_deleted)
-        .map((imp: any) => imp.id);
-
-      const hasActiveImports = activeImportIds.length > 0;
+      // transacoes_financeiras, previstos, receitas_dre e cmv_dre não existem mais no banco
+      // (as consultas davam 404 e a carga parava no meio). Os blocos abaixo ficam desligados
+      // e esses estados continuam vazios, como já ficavam.
+      const activeImportIds: number[] = [];
+      const hasActiveImports = false;
 
       // Selo "última atualização" — no máx. a cada 60 min (ref zera a cada recarga da página)
       const shouldFetchContasPagarMetadata =
@@ -624,7 +615,8 @@ function AppContent() {
           const query = supabase
             .from('saldos_iniciais')
             .select('import_id, business_unit, balance_date, balance, bank_name, observacao, id, created_at')
-            .order('balance_date', { ascending: false });
+            .order('balance_date', { ascending: false })
+            .order('id', { ascending: false });
           const { data, error } = await query.range(offsetBal, offsetBal + 999);
           if (error) {
             console.error('❌ Error loading initial balances:', error);
@@ -651,86 +643,55 @@ function AppContent() {
       // IMPORTANTE: Incluir registros com payment_date no período OU registros sem payment_date mas com due_date no período
       let apData: any[] | null = [];
       {
-        // Carregar registros do período em lotes
-        let allData: any[] = [];
-        // Supabase limita ~1000 linhas por query; usar 1000 para maximizar e evitar perda de dados
-        const batchSize = 1000;
-        let offset = 0;
-        let hasMore = true;
-        
-        // Query 1: Registros com payment_date no período atual OU no mês anterior (para coluna comparativa da tabela Despesas Operacionais)
-        while (hasMore) {
-          let query = applyContasAPagarImportFilter(
-            supabase
-              .from('contas_a_pagar')
-              .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id'),
-            activeImportIds
-          )
-            .not('payment_date', 'is', null)
-            .gte('payment_date', prevStart)
-            .lte('payment_date', endDate);
-          
-          // Aplicar filtro de business_unit se houver filtros ativos (usa índice composto)
-          if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-            query = query.in('business_unit', filteredBusinessUnits);
-          }
-          
-          const { data, error } = await query
-            .order('payment_date', { ascending: false })
-            .range(offset, offset + batchSize - 1);
-          
-          if (error) {
-            console.error('❌ Error loading accounts payable batch (with payment_date):', error);
-            throw error;
-          }
-          
-          if (data && data.length > 0) {
-            allData = [...allData, ...data];
-            offset += batchSize;
-            hasMore = data.length === batchSize;
-          } else {
-            hasMore = false;
-          }
-        }
-        
-        // Query 2: Registros com due_date no período atual OU no mês anterior (para previsto e para coluna comparativa)
-        // Inclui todos com vencimento no período; PAGINADO para não bater no limite padrão do Supabase (1000 linhas)
-        let offset2 = 0;
-        let hasMore2 = true;
-        while (hasMore2) {
-          let query2 = applyContasAPagarImportFilter(
-            supabase
-              .from('contas_a_pagar')
-              .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id'),
-            activeImportIds
-          )
-            .gte('due_date', prevStart)
-            .lte('due_date', endDate);
-          
-          if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-            query2 = query2.in('business_unit', filteredBusinessUnits);
-          }
-          
-          const { data: data2, error: error2 } = await query2
-            .order('due_date', { ascending: false })
-            .range(offset2, offset2 + batchSize - 1);
-          
-          if (error2) {
-            console.error('❌ Error loading accounts payable (due_date in period):', error2);
-            throw error2;
-          }
-          
-          if (data2 && data2.length > 0) {
-            const existingIds = new Set(allData.map((item: { id: string }) => item.id));
-            const newData = data2.filter((item: { id: string }) => !existingIds.has(item.id));
-            allData = [...allData, ...newData];
-            offset2 += batchSize;
-            hasMore2 = data2.length === batchSize;
-          } else {
-            hasMore2 = false;
+        // Duas consultas em paralelo (antes eram em sequência):
+        // 1) payment_date no período atual ou no mês anterior (coluna comparativa de Despesas Operacionais)
+        // 2) due_date no mesmo intervalo (previsto e coluna comparativa)
+        // Depois junta: tudo da 1, e da 2 só o que não veio na 1 (mesma regra de antes).
+        // Ordenação com desempate por id para o OFFSET não repetir nem pular linhas.
+        const capColumns = 'import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id';
+        const [byPayment, byDue] = await Promise.all([
+          fetchAllPages<any>((from, to) => {
+            let query = applyContasAPagarImportFilter(
+              supabase.from('contas_a_pagar').select(capColumns),
+              importFilter
+            )
+              .not('payment_date', 'is', null)
+              .gte('payment_date', prevStart)
+              .lte('payment_date', endDate);
+            if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
+              query = query.in('business_unit', filteredBusinessUnits);
+            }
+            return query
+              .order('payment_date', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to);
+          }),
+          fetchAllPages<any>((from, to) => {
+            let query = applyContasAPagarImportFilter(
+              supabase.from('contas_a_pagar').select(capColumns),
+              importFilter
+            )
+              .gte('due_date', prevStart)
+              .lte('due_date', endDate);
+            if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
+              query = query.in('business_unit', filteredBusinessUnits);
+            }
+            return query
+              .order('due_date', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to);
+          })
+        ]);
+
+        const allData: any[] = byPayment;
+        const seenIds = new Set(byPayment.map((item: { id: string }) => item.id));
+        for (const item of byDue) {
+          if (!seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            allData.push(item);
           }
         }
-        
+
         apData = allData;
         console.log(`✅ Carregados ${apData.length} registros de contas_a_pagar (período ${startDate} a ${endDate} + mês anterior ${prevStart} a ${prevEnd})${filteredBusinessUnits ? ` (filtrado por ${filteredBusinessUnits.length} business units)` : ''}`);
         console.log(`   - Com payment_date no período: ${allData.filter(ap => ap.payment_date).length}`);
@@ -755,7 +716,8 @@ function AppContent() {
             .select('id, status, business_unit, conta, descricao, data, valor, created_at')
             .gte('data', startDate)
             .lte('data', endDate)
-            .order('data', { ascending: false });
+            .order('data', { ascending: false })
+            .order('id', { ascending: false });
           if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
             query = query.in('business_unit', filteredBusinessUnits);
           }
@@ -830,6 +792,7 @@ function AppContent() {
             // mesmo que a coluna seja TIMESTAMP (>= prevStartSales e < diaSeguinteAoFim).
             .lt('data', nextEndDateStr)
             .order('data', { ascending: false })
+            .order('id', { ascending: false })
             .range(offsetSales, offsetSales + batchSizeSales - 1);
 
           if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
@@ -3483,14 +3446,9 @@ function AppContent() {
         return { data: [], totalCount: 0, hasMore: false };
       }
 
-      // Buscar imports ativos
-      const { data: importsData } = await supabase
-        .from('importacoes')
-        .select('id, is_deleted');
-
-      const activeImportIds = (importsData || [])
-        .filter((imp: any) => !imp.is_deleted)
-        .map((imp: any) => imp.id);
+      const importFilter = await loadImportFilter();
+      // transacoes_financeiras e previstos não existem mais: os ramos que dependem disto ficam vazios.
+      const activeImportIds: number[] = [];
 
       // Obter business units filtrados
       const filteredBusinessUnits = getFilteredBusinessUnits();
@@ -3522,7 +3480,7 @@ function AppContent() {
           supabase
             .from('contas_a_pagar')
             .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id', { count: 'exact' }),
-          activeImportIds
+          importFilter
         );
 
         // Aplicar filtros de business_unit (do filtro global ou do modal)
@@ -3557,6 +3515,7 @@ function AppContent() {
 
         const { data, error, count } = await query
           .order('payment_date', { ascending: false })
+          .order('id', { ascending: false })
           .range(offset, offset + pageSize - 1);
 
         if (error) throw error;
@@ -3592,6 +3551,7 @@ function AppContent() {
 
         const { data, error, count } = await query
           .order('data', { ascending: false })
+          .order('id', { ascending: false })
           .range(offset, offset + pageSize - 1);
 
         if (error) throw error;
@@ -3756,7 +3716,7 @@ function AppContent() {
             supabase
               .from('contas_a_pagar')
               .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id'),
-            activeImportIds
+            importFilter
           );
           if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
             q = q.in('business_unit', filteredBusinessUnits);
@@ -3775,7 +3735,7 @@ function AppContent() {
           if (searchPattern) {
             q = q.or(`chart_of_accounts.ilike.${searchPattern},creditor.ilike.${searchPattern},business_unit.ilike.${searchPattern}`);
           }
-          const { data, error } = await q.order('payment_date', { ascending: false }).range(from, from + BATCH - 1);
+          const { data, error } = await q.order('payment_date', { ascending: false }).order('id', { ascending: false }).range(from, from + BATCH - 1);
           if (error) throw error;
           if (data && data.length > 0) {
             allData = [...allData, ...data.map((ap: any) => ({ ...ap, source: 'accounts_payable', type: 'Conta a Pagar' }))];
@@ -3819,6 +3779,7 @@ function AppContent() {
 
         const { data, error, count } = await query
           .order('balance_date', { ascending: false })
+          .order('id', { ascending: false })
           .range(offset, offset + pageSize - 1);
 
         if (error) throw error;
@@ -3884,7 +3845,7 @@ function AppContent() {
               supabase
                 .from('contas_a_pagar')
                 .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id', { count: 'exact' }),
-              activeImportIds
+              importFilter
             );
 
             if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
@@ -4742,138 +4703,39 @@ function AppContent() {
 
   // Carregar dados completos para MonthlyComparison (sem filtro de data ou com range muito amplo)
   const loadMonthlyComparisonData = async () => {
-    console.log('🔄 Carregando dados completos para MonthlyComparison...');
-    
+    // MonthlyComparison tem filtros próprios e não responde aos filtros globais (período, empresa).
+    // Antes baixava vendas_por_usuario e contas_a_pagar inteiras (~180 requisições).
+    // Agora: vendas já somadas por dia/loja e só as contas candidatas a empréstimo,
+    // uma requisição cada (funções no banco). O cálculo no componente é o mesmo.
     try {
-      // Buscar imports ativos
-      const { data: importsData, error: importsError } = await supabase
-        .from('importacoes')
-        .select('id, is_deleted');
+      const [vendasRes, apRes] = await Promise.all([
+        supabase.rpc('financeiro_vendas_dia_loja'),
+        supabase.rpc('financeiro_cap_emprestimos_candidatos')
+      ]);
+      if (vendasRes.error) console.error('❌ Erro ao carregar vendas do Mês a Mês:', vendasRes.error);
+      if (apRes.error) console.error('❌ Erro ao carregar empréstimos do Mês a Mês:', apRes.error);
 
-      if (importsError) throw importsError;
-
-      const activeImportIds = (importsData || [])
-        .filter((imp: any) => !imp.is_deleted)
-        .map((imp: any) => imp.id);
-
-      const hasActiveImports = activeImportIds.length > 0;
-
-      // MonthlyComparison tem lógica à parte: carrega TODOS os dados (sem filtro de empresas)
-      const filteredBusinessUnits = null as string[] | null;
-
-      // Carregar TODOS os dados disponíveis (sem limite de data) para garantir comparação ano a ano completa
-      // Não limitamos por data porque o componente MonthlyComparison tem seu próprio filtro de período
-
-      // Carregar vendas_por_usuario (Receita Direta e CMV) em lotes - Supabase limita ~1000 linhas
-      // Sem paginação, dados do ano anterior e do primeiro mês podem ser cortados
-      let vendasPorUsuarioResult: any = { data: [], error: null };
-      let apResult: any = { data: [], error: null };
-
-      try {
-        let allVendas: any[] = [];
-        const batchSize = 1000;
-        let offset = 0;
-        let hasMore = true;
-        while (hasMore) {
-          const { data: batch, error: vendasError } = await supabase
-            .from('vendas_por_usuario')
-            .select('id, business_unit, data, amount, custo, usuario')
-            .order('data', { ascending: false })
-            .range(offset, offset + batchSize - 1);
-          if (vendasError) {
-            console.error('❌ Erro ao carregar vendas_por_usuario para MonthlyComparison:', vendasError);
-            break;
-          }
-          if (batch && batch.length > 0) {
-            allVendas = [...allVendas, ...batch];
-            offset += batchSize;
-            hasMore = batch.length === batchSize;
-          } else {
-            hasMore = false;
-          }
-        }
-        vendasPorUsuarioResult = { data: allVendas, error: null };
-      } catch (err) {
-        console.error('❌ Exceção ao carregar vendas_por_usuario para MonthlyComparison:', err);
-        vendasPorUsuarioResult = { data: [], error: err };
-      }
-
-      try {
-        // Carregar contas_a_pagar em lotes (import ativo ou import_id nulo — automação direta)
-        let allAP: any[] = [];
-        const batchSize = 500;
-        let offset = 0;
-        let hasMore = true;
-
-        while (hasMore) {
-          let query = applyContasAPagarImportFilter(
-            supabase
-              .from('contas_a_pagar')
-              .select('import_id, business_unit, payment_date, due_date, amount, status, chart_of_accounts, creditor, id'),
-            activeImportIds
-          );
-
-          if (filteredBusinessUnits && filteredBusinessUnits.length > 0) {
-            query = query.in('business_unit', filteredBusinessUnits);
-          }
-
-          const batch = await query
-            .order('payment_date', { ascending: false })
-            .range(offset, offset + batchSize - 1);
-
-          if (batch.error) {
-            console.error('❌ Erro ao carregar contas_a_pagar para MonthlyComparison:', batch.error);
-            break;
-          }
-
-          if (batch.data && batch.data.length > 0) {
-            allAP = [...allAP, ...batch.data];
-            offset += batchSize;
-            hasMore = batch.data.length === batchSize;
-          } else {
-            hasMore = false;
-          }
-        }
-
-        apResult = { data: allAP, error: null };
-      } catch (err) {
-        console.error('❌ Exceção ao carregar contas_a_pagar para MonthlyComparison:', err);
-        apResult = { data: [], error: err };
-      }
-
-      const newData = {
-        vendasPorUsuario: vendasPorUsuarioResult.data || [],
-        accountsPayable: apResult.data || [],
-        companies: companies
-      };
-
-      console.log('✅ Dados completos carregados para MonthlyComparison:', {
-        vendasPorUsuario: newData.vendasPorUsuario.length,
-        accountsPayable: newData.accountsPayable.length,
-        companies: newData.companies.length,
-        hasActiveImports
-      });
-
-      setMonthlyComparisonData(newData);
+      setMonthlyComparisonData(prev => ({
+        vendasPorUsuario: (vendasRes.data as any[] | null) || [],
+        accountsPayable: (apRes.data as any[] | null) || [],
+        companies: prev.companies
+      }));
     } catch (error) {
       console.error('❌ Erro ao carregar dados para MonthlyComparison:', error);
     }
   };
 
-  // Carregar dados do MonthlyComparison quando companies for carregado
-  // MonthlyComparison tem seus próprios filtros e NÃO responde a filtros globais (período, empresa)
-  useEffect(() => {
-    if (companies.length > 0) {
-      loadMonthlyComparisonData();
-    }
-  }, [companies.length]);
-  
-  // Também carregar quando a aplicação iniciar (mesmo sem companies, para ter dados básicos)
+  // Uma carga só, na abertura (antes eram duas em paralelo: no mount e quando as empresas
+  // chegavam, e a que terminasse por último ganhava — às vezes com a lista de empresas vazia).
   useEffect(() => {
     loadMonthlyComparisonData();
-  }, []); // Carregar uma vez no mount
+  }, []);
 
-  const monthlyComparisonRawData = useMemo(() => monthlyComparisonData, [monthlyComparisonData]);
+  // Empresas sempre as atuais (antes ficava a lista do momento em que a carga começou).
+  const monthlyComparisonRawData = useMemo(
+    () => ({ ...monthlyComparisonData, companies }),
+    [monthlyComparisonData, companies]
+  );
 
   const cashFlowTableData = useMemo(() => [], []);
 

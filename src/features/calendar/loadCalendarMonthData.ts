@@ -1,13 +1,7 @@
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { supabase } from '../../lib/supabase';
 import type { CalendarMonthRawData } from './types';
-
-function applyContasAPagarImportFilter(query: any, activeImportIds: string[]): any {
-  if (activeImportIds.length > 0) {
-    return query.or(`import_id.in.(${activeImportIds.join(',')}),import_id.is.null`);
-  }
-  return query.is('import_id', null);
-}
+import { applyContasAPagarImportFilter, loadImportFilter } from '../../lib/importFilter';
 
 async function fetchAllPages<T>(
   fetchPage: (offset: number) => Promise<{ data: T[] | null; error: any }>
@@ -43,14 +37,7 @@ export async function loadCalendarMonthData({
   const rangeStart = format(startOfMonth(new Date(year, month, 1)), 'yyyy-MM-dd');
   const rangeEnd = format(endOfMonth(new Date(year, month, 1)), 'yyyy-MM-dd');
 
-  const { data: importsData, error: importsError } = await supabase
-    .from('importacoes')
-    .select('id, is_deleted');
-  if (importsError) throw importsError;
-
-  const activeImportIds = (importsData || [])
-    .filter((imp: any) => !imp.is_deleted)
-    .map((imp: any) => imp.id);
+  const importFilter = await loadImportFilter();
 
   const withBu = <Q extends { in: (col: string, vals: string[]) => Q }>(q: Q): Q => {
     if (businessUnits?.length) return q.in('business_unit', businessUnits);
@@ -58,30 +45,30 @@ export async function loadCalendarMonthData({
   };
 
   const [apPayment, apDue, receitasManuais, saldosIniciais] = await Promise.all([
-    fetchAllPages(async (offset) => {
+    fetchAllPages<any>(async (offset) => {
       let q = applyContasAPagarImportFilter(
         supabase
           .from('contas_a_pagar')
           .select('import_id, business_unit, payment_date, due_date, amount, status, id'),
-        activeImportIds
+        importFilter
       )
         .not('payment_date', 'is', null)
         .gte('payment_date', rangeStart)
         .lte('payment_date', rangeEnd);
       q = withBu(q);
-      return q.order('payment_date', { ascending: false }).range(offset, offset + 999);
+      return q.order('payment_date', { ascending: false }).order('id', { ascending: false }).range(offset, offset + 999);
     }),
-    fetchAllPages(async (offset) => {
+    fetchAllPages<any>(async (offset) => {
       let q = applyContasAPagarImportFilter(
         supabase
           .from('contas_a_pagar')
           .select('import_id, business_unit, payment_date, due_date, amount, status, id'),
-        activeImportIds
+        importFilter
       )
         .gte('due_date', rangeStart)
         .lte('due_date', rangeEnd);
       q = withBu(q);
-      return q.order('due_date', { ascending: false }).range(offset, offset + 999);
+      return q.order('due_date', { ascending: false }).order('id', { ascending: false }).range(offset, offset + 999);
     }),
     fetchAllPages(async (offset) => {
       let q = supabase
@@ -89,7 +76,8 @@ export async function loadCalendarMonthData({
         .select('id, status, business_unit, conta, descricao, data, valor')
         .gte('data', rangeStart)
         .lte('data', rangeEnd)
-        .order('data', { ascending: false });
+        .order('data', { ascending: false })
+        .order('id', { ascending: false });
       if (businessUnits?.length) q = q.in('business_unit', businessUnits);
       return q.range(offset, offset + 999);
     }),
@@ -99,7 +87,8 @@ export async function loadCalendarMonthData({
         .select('id, business_unit, bank_name, balance, balance_date, observacao')
         .gte('balance_date', rangeStart)
         .lte('balance_date', rangeEnd)
-        .order('balance_date', { ascending: false });
+        .order('balance_date', { ascending: false })
+        .order('id', { ascending: false });
       if (businessUnits?.length) q = q.in('business_unit', businessUnits);
       return q.range(offset, offset + 999);
     }),
